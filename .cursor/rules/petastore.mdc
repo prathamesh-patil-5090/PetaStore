@@ -1,0 +1,35 @@
+---
+description: Core architecture, zero-knowledge crypto, and MTProto rules for PetaStore
+globs: ["**/*.ts", "**/*.tsx", "**/*.js"]
+alwaysApply: true
+---
+
+# PetaStore Architecture & Engineering Rules
+
+## 1. Zero-Server Media Transfer (Strict)
+- NEVER route photo/video/thumbnail binary payloads through Next.js API routes (`app/api/**`) or Server Actions. Vercel has a 4.5 MB body limit.
+- ALL media encryption, decryption, thumbnail generation, and Telegram MTProto uploads/downloads MUST run in the browser (preferably inside dedicated Web Workers).
+- Next.js API routes handle ONLY lightweight JSON (<50 KB): auth sessions, wrapped File Encryption Keys (FEKs), shard manifests, album mappings, and EXIF metadata.
+
+## 2. Browser GramJS (`telegram`) Configuration
+- Use `telegram` (GramJS) compiled for browser WebSockets (`useWSS: true`), NOT Node `net`/`fs` modules.
+- Configure `next.config.ts` / webpack/turbopack fallbacks (`fs: false, net: false, tls: false, crypto: require.resolve('crypto-browserify')` or browser polyfills) so GramJS builds cleanly in Next.js App Router.
+- Always upload files over 10 MB using `524288` byte (`512 KB`) part sizes (`upload.saveBigFilePart`) and `workers: 6` (configurable 4–8).
+- Route uploads to specific Forum Topics in the Vault Supergroup using `replyTo: topicId`.
+- Store 35 KB encrypted WebP thumbnails in a dedicated `Thumbnails` Forum Topic on Telegram and save only `{ thumbTopicId, thumbMsgId }` in Postgres/D1 to keep database row sizes ~500 bytes.
+
+## 3. Zero-Knowledge Cryptography (`crypto.subtle` Only)
+- Use native Web Crypto API (`window.crypto.subtle` / `self.crypto.subtle` in Workers). Do NOT send raw Master Keys or unencrypted FEKs to any backend endpoint.
+- Master Key derivation: `PBKDF2` (600,000 iterations, SHA-256) from user passphrase + per-user salt.
+- File Encryption: Generate a random 256-bit `AES-GCM` File Encryption Key (FEK) and 96-bit IV per file/shard. Encrypt the file blob and thumbnail blob before passing bytes to GramJS.
+- Multi-User / Secondary Account Sharing: Each user generates an `RSA-OAEP` (or `X25519`) key pair locally. Granting access wraps the target FEK with the recipient's `publicKey` and stores it in `media_access_grants`.
+- Friend Share Links: Wrap album FEKs with a random 256-bit `K_share` placed strictly in the URL `#fragment` (`#key=...`) so Vercel servers never receive it.
+
+## 4. >2 GB Client-Side Sharding & Streaming
+- Slice files > `1.9 * 1024 * 1024 * 1024` bytes (`1.9 GiB`) using `File.prototype.slice()`—never read multi-GB files into a single `ArrayBuffer`.
+- Encrypt and upload each shard independently; record ordered `{ part, tgMessageId, size, iv }` in the `shards` JSONB column.
+- Implement a Service Worker `fetch` interceptor (`/stream/[mediaId]`) supporting HTTP `Range` headers to fetch and decrypt 512 KB chunks on demand for `<video>` scrubbing.
+
+## 5. Resumable Queue & Mobile PWA
+- Persist queue metadata and uploaded `file_part` checkpoints in `IndexedDB` (`idb` library) so interrupted uploads resume from the last confirmed 512 KB chunk.
+- Support `SyncManager` (`registration.sync.register('petastore-upload')`) on Android and `navigator.wakeLock.request('screen')` fallback on iOS Safari.
