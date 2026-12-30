@@ -217,17 +217,17 @@ export function TelegramLoginModal({
               {challenge?.isCodeViaApp ? " to your Telegram app" : " by SMS"}.
             </p>
             <InputOTP
-              maxLength={5}
+              maxLength={challenge?.codeLength ?? 6}
               value={otp}
               onChange={setOtp}
+              inputMode="numeric"
+              autoComplete="one-time-code"
               containerClassName="justify-center"
             >
               <InputOTPGroup>
-                <InputOTPSlot index={0} />
-                <InputOTPSlot index={1} />
-                <InputOTPSlot index={2} />
-                <InputOTPSlot index={3} />
-                <InputOTPSlot index={4} />
+                {Array.from({ length: challenge?.codeLength ?? 6 }, (_, index) => (
+                  <InputOTPSlot key={index} index={index} />
+                ))}
               </InputOTPGroup>
             </InputOTP>
           </div>
@@ -277,7 +277,8 @@ export function TelegramLoginModal({
             disabled={
               busy ||
               (step === "credentials" && !canSubmitCredentials) ||
-              (step === "otp" && otp.trim().length < 5) ||
+              (step === "otp" &&
+                otp.trim().length !== (challenge?.codeLength ?? 6)) ||
               (step === "password" && !password)
             }
             className="bg-primary text-on-primary hover:bg-primary/90"

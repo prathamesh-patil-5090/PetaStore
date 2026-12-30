@@ -14,15 +14,73 @@ export type LoginChallenge = {
   credentials: TelegramCredentials;
   phoneCodeHash: string;
   isCodeViaApp: boolean;
+  codeLength: number;
 };
+
+function readCodeLength(type: unknown) {
+  if (type && typeof type === "object" && "length" in type) {
+    const length = Number((type as { length: unknown }).length);
+    if (Number.isInteger(length) && length >= 5 && length <= 8) {
+      return length;
+    }
+  }
+  return 6;
+}
+
+async function sendLoginCode(
+  client: GramJsClient,
+  credentials: TelegramCredentials,
+) {
+  const { Api } = await loadGramJs();
+
+  const invokeSendCode = async () => {
+    const sendResult = await client.invoke(
+      new Api.auth.SendCode({
+        phoneNumber: credentials.phone,
+        apiId: credentials.apiId,
+        apiHash: credentials.apiHash,
+        settings: new Api.CodeSettings({}),
+      }),
+    );
+
+    if (sendResult instanceof Api.auth.SentCodeSuccess) {
+      throw new Error("Already signed in after sending the login code.");
+    }
+
+    return sendResult;
+  };
+
+  try {
+    const sendResult = await invokeSendCode();
+    return {
+      phoneCodeHash: sendResult.phoneCodeHash,
+      isCodeViaApp: sendResult.type instanceof Api.auth.SentCodeTypeApp,
+      codeLength: readCodeLength(sendResult.type),
+    };
+  } catch (error) {
+    const message =
+      error && typeof error === "object" && "errorMessage" in error
+        ? String((error as { errorMessage: unknown }).errorMessage)
+        : "";
+    if (message === "AUTH_RESTART") {
+      const sendResult = await invokeSendCode();
+      return {
+        phoneCodeHash: sendResult.phoneCodeHash,
+        isCodeViaApp: sendResult.type instanceof Api.auth.SentCodeTypeApp,
+        codeLength: readCodeLength(sendResult.type),
+      };
+    }
+    throw error;
+  }
+}
 
 export async function beginTelegramLogin(
   credentials: TelegramCredentials,
 ): Promise<LoginChallenge> {
   const client = await createTelegramClient(credentials);
-  const { phoneCodeHash, isCodeViaApp } = await client.sendCode(
-    { apiId: credentials.apiId, apiHash: credentials.apiHash },
-    credentials.phone,
+  const { phoneCodeHash, isCodeViaApp, codeLength } = await sendLoginCode(
+    client,
+    credentials,
   );
 
   return {
@@ -30,6 +88,7 @@ export async function beginTelegramLogin(
     credentials,
     phoneCodeHash,
     isCodeViaApp,
+    codeLength,
   };
 }
 
