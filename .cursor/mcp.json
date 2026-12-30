@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "stitch": {
+      "command": "/bin/bash",
+      "args": [
+        "-lc",
+        "export CLOUDSDK_CONFIG=\"$HOME/.stitch-mcp/config\"; export STITCH_PROJECT_ID=\"project-a60ff6cb-98ca-4cf8-beb\"; export STITCH_ACCESS_TOKEN=\"$(\"$HOME/.stitch-mcp/google-cloud-sdk/bin/gcloud\" auth application-default print-access-token)\"; exec npx --yes @_davideast/stitch-mcp proxy"
+      ]
+    }
+  }
+}
