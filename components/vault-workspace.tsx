@@ -2,17 +2,28 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 
+import { AlbumPickerDialog } from "@/components/album-picker-dialog";
 import { AppSidebar, MobileNavButton } from "@/components/app-sidebar";
+import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
+import { GallerySelectionBar } from "@/components/gallery-selection-bar";
 import { MaterialIcon } from "@/components/material-icon";
 import { MediaGallery } from "@/components/media-gallery";
 import { MediaLightbox } from "@/components/media-lightbox";
 import { UploadDrawer } from "@/components/upload-drawer";
+import { createAlbumShareLink, ensureShareAlbum } from "@/lib/access/share";
 import type { StoredVault } from "@/lib/db";
 import { toGalleryItems, vaultItemsToGallery } from "@/lib/media/gallery";
-import { deleteMediaItem } from "@/lib/media/delete";
+import { deleteMediaItems } from "@/lib/media/delete";
 import { toggleMediaPrivacy } from "@/lib/media/privacy";
+import {
+  isTypingTarget,
+  moveSelectedIndex,
+  pruneSelectedIds,
+  rangeSelectedIds,
+  toggleSelectedId,
+} from "@/lib/media/selection";
 import {
   ensureServiceWorkerControl,
   registerStreamBridge,
@@ -80,20 +91,185 @@ export function VaultWorkspace({
   const [shareLinks, setShareLinks] = useState<Array<{ id: string; albumId: string }>>([]);
   const [activeItem, setActiveItem] = useState<GalleryMediaItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [selectedIdsState, setSelectedIdsState] = useState<Set<string>>(new Set());
+  const [anchorId, setAnchorId] = useState<string | null>(null);
+  const [pendingDeleteIds, setPendingDeleteIds] = useState<string[] | null>(null);
+  const [albumPickerOpen, setAlbumPickerOpen] = useState(false);
   const reloadMediaRef = useRef<(() => Promise<void>) | null>(null);
   const previousActiveUploads = useRef(0);
+  const selectionStateRef = useRef({
+    selectedIds: selectedIdsState,
+    anchorId,
+    visibleIds: [] as string[],
+    lightboxOpen: false,
+    modalOpen: false,
+  });
+
+  const galleryItems = useMemo(
+    () => (connected && telegramUserId ? media : []),
+    [connected, media, telegramUserId],
+  );
+  const visibleAlbums = connected && telegramUserId ? albums : [];
+  const visibleShareLinks = connected && telegramUserId ? shareLinks : [];
+
+  const visibleItems = useMemo(() => {
+    const normalized = query.trim().toLowerCase().replace(/^#/, "");
+    return galleryItems.filter((item) => {
+      if (filter !== "all" && item.visibility !== filter) {
+        return false;
+      }
+      if (nav === "large-videos" && !item.isLargeVideo) {
+        return false;
+      }
+      return matchesQuery(item, normalized);
+    });
+  }, [filter, galleryItems, nav, query]);
+
+  const visibleIds = useMemo(
+    () => visibleItems.map((item) => item.id),
+    [visibleItems],
+  );
+  const selectedIds = useMemo(
+    () => pruneSelectedIds(selectedIdsState, visibleIds),
+    [selectedIdsState, visibleIds],
+  );
+  const isSelectionMode = selectedIds.size > 0;
+  const selectedItems = useMemo(
+    () => visibleItems.filter((item) => selectedIds.has(item.id)),
+    [selectedIds, visibleItems],
+  );
+  const privacyAction = selectedItems.some((item) => item.privacyMode === "private")
+    ? "public"
+    : "private";
+  const modalOpen = Boolean(pendingDeleteIds) || albumPickerOpen;
+  const resolvedAnchorId =
+    anchorId && visibleIds.includes(anchorId) ? anchorId : null;
+
+  useEffect(() => {
+    selectionStateRef.current = {
+      selectedIds,
+      anchorId: resolvedAnchorId,
+      visibleIds,
+      lightboxOpen: Boolean(activeItem),
+      modalOpen,
+    };
+  }, [activeItem, modalOpen, resolvedAnchorId, selectedIds, visibleIds]);
+
+  function clearSelection() {
+    setSelectedIdsState(new Set());
+    setAnchorId(null);
+  }
+
+  function selectOnly(id: string) {
+    setSelectedIdsState(new Set([id]));
+    setAnchorId(id);
+  }
+
+  async function refreshAlbumsAndLinks() {
+    if (!telegramUserId) {
+      return;
+    }
+    const [albumPayload, linkPayload] = await Promise.all([
+      fetch(`/api/albums?telegramUserId=${encodeURIComponent(telegramUserId)}`).then((res) =>
+        res.json(),
+      ),
+      fetch(`/api/share-links?telegramUserId=${encodeURIComponent(telegramUserId)}`).then((res) =>
+        res.json(),
+      ),
+    ]);
+    setAlbums(albumPayload.albums ?? []);
+    setShareLinks(linkPayload.links ?? []);
+  }
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         searchRef.current?.focus();
+        return;
+      }
+
+      const state = selectionStateRef.current;
+      if (state.modalOpen || isTypingTarget(event.target)) {
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (state.lightboxOpen) {
+          setActiveItem(null);
+          return;
+        }
+        if (state.selectedIds.size > 0) {
+          event.preventDefault();
+          clearSelection();
+        }
+        return;
+      }
+
+      if (state.lightboxOpen) {
+        return;
+      }
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "a") {
+        if (state.visibleIds.length === 0) {
+          return;
+        }
+        event.preventDefault();
+        setSelectedIdsState(new Set(state.visibleIds));
+        setAnchorId(state.visibleIds[0] ?? null);
+        return;
+      }
+
+      if (event.key === "Enter" && state.selectedIds.size > 0) {
+        const openId = state.anchorId ?? [...state.selectedIds][0];
+        const item = visibleItems.find((entry) => entry.id === openId);
+        if (item) {
+          event.preventDefault();
+          setActiveItem(item);
+        }
+        return;
+      }
+
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (state.visibleIds.length === 0) {
+          return;
+        }
+        event.preventDefault();
+        const delta = event.key === "ArrowRight" ? 1 : -1;
+        const currentId =
+          state.anchorId ??
+          [...state.selectedIds][state.selectedIds.size - 1] ??
+          null;
+        const nextId = moveSelectedIndex(state.visibleIds, currentId, delta);
+        if (!nextId) {
+          return;
+        }
+        if (event.shiftKey) {
+          const fromId = state.anchorId ?? nextId;
+          setSelectedIdsState(rangeSelectedIds(state.visibleIds, fromId, nextId));
+          setAnchorId(fromId);
+        } else {
+          setSelectedIdsState(new Set([nextId]));
+          setAnchorId(nextId);
+        }
+        return;
+      }
+
+      if (
+        (event.key === "Delete" || event.key === "Backspace") &&
+        state.selectedIds.size > 0
+      ) {
+        event.preventDefault();
+        setPendingDeleteIds([...state.selectedIds]);
       }
     }
+
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [visibleItems]);
 
   useEffect(() => subscribeUploadQueue(setQueue), []);
 
@@ -167,26 +343,6 @@ export function VaultWorkspace({
     });
   }, [connected, telegramUserId]);
 
-  const galleryItems = useMemo(
-    () => (connected && telegramUserId ? media : []),
-    [connected, media, telegramUserId],
-  );
-  const visibleAlbums = connected && telegramUserId ? albums : [];
-  const visibleShareLinks = connected && telegramUserId ? shareLinks : [];
-
-  const visibleItems = useMemo(() => {
-    const normalized = query.trim().toLowerCase().replace(/^#/, "");
-    return galleryItems.filter((item) => {
-      if (filter !== "all" && item.visibility !== filter) {
-        return false;
-      }
-      if (nav === "large-videos" && !item.isLargeVideo) {
-        return false;
-      }
-      return matchesQuery(item, normalized);
-    });
-  }, [filter, galleryItems, nav, query]);
-
   const fingerprint = vault?.vaultChannelId
     ? `0x${vault.vaultChannelId.slice(0, 4)}...${vault.vaultChannelId.slice(-4)}`
     : "0x7a2f...c91b";
@@ -210,27 +366,68 @@ export function VaultWorkspace({
     previousActiveUploads.current = activeCount;
   }, [activeJobs.length]);
 
-  async function handleDeleteMedia(item: GalleryMediaItem) {
-    if (!telegramUserId) {
+  function handleDesktopSelect(item: GalleryMediaItem, event: MouseEvent) {
+    if (event.shiftKey && resolvedAnchorId) {
+      setSelectedIdsState(rangeSelectedIds(visibleIds, resolvedAnchorId, item.id));
       return;
     }
-    const confirmed = window.confirm(
-      `Delete ${item.filename} from this vault and Telegram?`,
-    );
-    if (!confirmed) {
+    if (event.metaKey || event.ctrlKey || selectedIds.size > 0) {
+      setSelectedIdsState((current) =>
+        toggleSelectedId(pruneSelectedIds(current, visibleIds), item.id),
+      );
+      setAnchorId(item.id);
       return;
     }
+    selectOnly(item.id);
+  }
 
-    setBusyId(item.id);
+  function handleTouchHold(item: GalleryMediaItem) {
+    selectOnly(item.id);
+  }
+
+  function handleTouchTap(item: GalleryMediaItem) {
+    if (!isSelectionMode) {
+      setActiveItem(item);
+      return;
+    }
+    setSelectedIdsState((current) =>
+      toggleSelectedId(pruneSelectedIds(current, visibleIds), item.id),
+    );
+    setAnchorId(item.id);
+  }
+
+  function requestDelete(ids: string[]) {
+    if (ids.length === 0) {
+      return;
+    }
+    setPendingDeleteIds(ids);
+  }
+
+  async function confirmDelete() {
+    if (!telegramUserId || !pendingDeleteIds?.length) {
+      return;
+    }
+    setBatchBusy(true);
     setActionError(null);
     try {
-      await deleteMediaItem(item.id, telegramUserId);
-      setMedia((current) => current.filter((entry) => entry.id !== item.id));
-      setActiveItem((current) => (current?.id === item.id ? null : current));
+      const deleted = await deleteMediaItems(pendingDeleteIds, telegramUserId);
+      const deletedSet = new Set(deleted);
+      setMedia((current) => current.filter((entry) => !deletedSet.has(entry.id)));
+      setActiveItem((current) =>
+        current && deletedSet.has(current.id) ? null : current,
+      );
+      setSelectedIdsState((current) => {
+        const next = new Set(current);
+        for (const id of deletedSet) {
+          next.delete(id);
+        }
+        return next;
+      });
+      setPendingDeleteIds(null);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not delete media.");
     } finally {
-      setBusyId(null);
+      setBatchBusy(false);
     }
   }
 
@@ -254,6 +451,105 @@ export function VaultWorkspace({
       setActionError(error instanceof Error ? error.message : "Could not change visibility.");
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleBatchPrivacy() {
+    if (!telegramUserId || selectedItems.length === 0) {
+      return;
+    }
+    setBatchBusy(true);
+    setActionError(null);
+    try {
+      for (const item of selectedItems) {
+        const shouldToggle =
+          privacyAction === "public"
+            ? item.privacyMode === "private"
+            : item.privacyMode === "public";
+        if (!shouldToggle) {
+          continue;
+        }
+        const updated = await toggleMediaPrivacy(item.id, telegramUserId);
+        rememberMediaMetadata(updated);
+        const gallery = await toGalleryItems([updated]);
+        setMedia((current) =>
+          current.map((entry) => (entry.id === item.id ? gallery[0] ?? entry : entry)),
+        );
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not change visibility.");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function handleAddToAlbum(albumId: string) {
+    if (!telegramUserId || selectedIds.size === 0) {
+      return;
+    }
+    setBatchBusy(true);
+    setActionError(null);
+    try {
+      const response = await fetch(`/api/albums/${albumId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          telegramUserId,
+          mediaItemIds: [...selectedIds],
+        }),
+      });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) {
+        throw new Error(payload.error ?? "Could not add media to album.");
+      }
+      await refreshAlbumsAndLinks();
+      setAlbumPickerOpen(false);
+      setActionNotice("Added selected media to the album.");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not add media to album.");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function handleCreateAlbum(title: string) {
+    if (!telegramUserId || selectedIds.size === 0) {
+      return;
+    }
+    setBatchBusy(true);
+    setActionError(null);
+    try {
+      await ensureShareAlbum(telegramUserId, title, [...selectedIds]);
+      await refreshAlbumsAndLinks();
+      setAlbumPickerOpen(false);
+      setActionNotice("Created album from the selected media.");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not create album.");
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function handleShareLink() {
+    if (!telegramUserId || selectedIds.size === 0) {
+      return;
+    }
+    setBatchBusy(true);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const albumId = await ensureShareAlbum(
+        telegramUserId,
+        "Shared selection",
+        [...selectedIds],
+      );
+      const created = await createAlbumShareLink({ telegramUserId, albumId });
+      await refreshAlbumsAndLinks();
+      setActionNotice(`Share link created: ${created.url}`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not create share link.");
+    } finally {
+      setBatchBusy(false);
     }
   }
 
@@ -371,7 +667,7 @@ export function VaultWorkspace({
           </div>
         </header>
 
-        <main className="flex flex-1 flex-col gap-lg p-lg pb-40 md:p-xl md:pb-28">
+        <main className={`flex flex-1 flex-col gap-lg p-lg md:p-xl ${selectedIds.size > 0 ? "pb-48" : "pb-40 md:pb-28"}`}>
           {!connected ? (
             <div className="rounded-card border border-border-subtle bg-surface-elevated px-lg py-md text-body-md text-text-muted">
               {statusLabel}
@@ -380,6 +676,11 @@ export function VaultWorkspace({
           {actionError ? (
             <div className="rounded-card border border-error bg-error-container px-lg py-md text-body-md text-on-error-container">
               {actionError}
+            </div>
+          ) : null}
+          {actionNotice ? (
+            <div className="rounded-card border border-border-subtle bg-surface-elevated px-lg py-md text-body-md text-text-primary">
+              {actionNotice}
             </div>
           ) : null}
 
@@ -397,9 +698,14 @@ export function VaultWorkspace({
                 <MediaGallery
                   items={visibleItems}
                   busyId={busyId}
+                  selectedIds={selectedIds}
+                  isSelectionMode={isSelectionMode}
                   onOpen={setActiveItem}
                   onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
-                  onDelete={(item) => void handleDeleteMedia(item)}
+                  onDelete={(item) => requestDelete([item.id])}
+                  onDesktopSelect={handleDesktopSelect}
+                  onTouchHold={handleTouchHold}
+                  onTouchTap={handleTouchTap}
                 />
               ) : (
                 <div className="rounded-card border border-border-subtle bg-surface-elevated p-xl text-body-md text-text-muted">
@@ -457,14 +763,54 @@ export function VaultWorkspace({
       </div>
 
       <UploadDrawer queue={queue} />
+      <GallerySelectionBar
+        selectedCount={selectedIds.size}
+        totalCount={visibleItems.length}
+        busy={batchBusy}
+        privacyAction={privacyAction}
+        onSelectAll={() => {
+          setSelectedIdsState(new Set(visibleIds));
+          setAnchorId(visibleIds[0] ?? null);
+        }}
+        onTogglePrivacy={() => void handleBatchPrivacy()}
+        onAddToAlbum={() => setAlbumPickerOpen(true)}
+        onShareLink={() => void handleShareLink()}
+        onDelete={() => requestDelete([...selectedIds])}
+        onClear={clearSelection}
+      />
       <MediaLightbox
         item={activeItem}
         telegramUserId={telegramUserId}
-        busy={busyId === activeItem?.id}
+        busy={busyId === activeItem?.id || batchBusy}
         onClose={() => setActiveItem(null)}
         onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
-        onDelete={(item) => void handleDeleteMedia(item)}
+        onDelete={(item) => requestDelete([item.id])}
       />
+      {pendingDeleteIds ? (
+        <DeleteConfirmDialog
+          count={pendingDeleteIds.length}
+          busy={batchBusy}
+          onCancel={() => {
+            if (!batchBusy) {
+              setPendingDeleteIds(null);
+            }
+          }}
+          onConfirm={() => void confirmDelete()}
+        />
+      ) : null}
+      {albumPickerOpen ? (
+        <AlbumPickerDialog
+          albums={visibleAlbums}
+          busy={batchBusy}
+          onCancel={() => {
+            if (!batchBusy) {
+              setAlbumPickerOpen(false);
+            }
+          }}
+          onAddToAlbum={(albumId) => void handleAddToAlbum(albumId)}
+          onCreateAlbum={(title) => void handleCreateAlbum(title)}
+        />
+      ) : null}
     </div>
   );
 }
