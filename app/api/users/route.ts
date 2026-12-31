@@ -1,0 +1,96 @@
+import { eq } from "drizzle-orm";
+
+import { getDb, users } from "@/db";
+import { MAX_METADATA_JSON_BYTES } from "@/lib/upload/constants";
+
+type UserBody = {
+  telegramUserId?: string;
+  encryptedMasterKey?: string;
+  salt?: string;
+  publicKey?: string;
+  encryptedPrivateKey?: string;
+};
+
+function tooLarge(request: Request) {
+  const length = Number(request.headers.get("content-length") ?? "0");
+  return Number.isFinite(length) && length > MAX_METADATA_JSON_BYTES;
+}
+
+export async function GET(request: Request) {
+  const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
+  if (!telegramUserId) {
+    return Response.json({ error: "telegramUserId is required." }, { status: 400 });
+  }
+
+  const db = getDb();
+  const [user] = await db
+    .select({
+      id: users.id,
+      telegramUserId: users.telegramUserId,
+      publicKey: users.publicKey,
+      salt: users.salt,
+    })
+    .from(users)
+    .where(eq(users.telegramUserId, telegramUserId))
+    .limit(1);
+
+  if (!user) {
+    return Response.json({ error: "User not found." }, { status: 404 });
+  }
+
+  return Response.json(user);
+}
+
+export async function POST(request: Request) {
+  if (tooLarge(request)) {
+    return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
+  }
+
+  const body = (await request.json()) as UserBody;
+  if (
+    !body.telegramUserId ||
+    !body.encryptedMasterKey ||
+    !body.salt ||
+    !body.publicKey ||
+    !body.encryptedPrivateKey
+  ) {
+    return Response.json(
+      { error: "Missing vault identity fields." },
+      { status: 400 },
+    );
+  }
+
+  const db = getDb();
+  const [existing] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.telegramUserId, body.telegramUserId))
+    .limit(1);
+
+  if (existing) {
+    await db
+      .update(users)
+      .set({
+        encryptedMasterKey: body.encryptedMasterKey,
+        salt: body.salt,
+        publicKey: body.publicKey,
+        encryptedPrivateKey: body.encryptedPrivateKey,
+        updatedAt: new Date(),
+      })
+      .where(eq(users.id, existing.id));
+    return Response.json({ id: existing.id });
+  }
+
+  const [created] = await db
+    .insert(users)
+    .values({
+      telegramUserId: body.telegramUserId,
+      encryptedMasterKey: body.encryptedMasterKey,
+      salt: body.salt,
+      publicKey: body.publicKey,
+      encryptedPrivateKey: body.encryptedPrivateKey,
+    })
+    .returning({ id: users.id });
+
+  return Response.json({ id: created.id });
+}

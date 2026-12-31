@@ -1,13 +1,17 @@
 import { loadGramJs, type GramJsClient } from "@/lib/telegram/gramjs";
 import {
+  createIsolatedTelegramClient,
   createTelegramClient,
   persistEncryptedSession,
   type TelegramCredentials,
 } from "@/lib/telegram/client";
+import { persistEncryptedSecondarySession } from "@/lib/telegram/secondary-session";
 import {
   getTelegramErrorMessage,
   isSessionPasswordNeeded,
 } from "@/lib/telegram/errors";
+
+export type LoginPersistMode = "master" | "secondary" | "none";
 
 export type LoginChallenge = {
   client: GramJsClient;
@@ -15,7 +19,23 @@ export type LoginChallenge = {
   phoneCodeHash: string;
   isCodeViaApp: boolean;
   codeLength: number;
+  persistMode: LoginPersistMode;
+  isolated: boolean;
 };
+
+async function persistLoginSession(challenge: LoginChallenge) {
+  if (challenge.persistMode === "none") {
+    return;
+  }
+  if (challenge.persistMode === "secondary") {
+    await persistEncryptedSecondarySession(
+      challenge.credentials,
+      challenge.client,
+    );
+    return;
+  }
+  await persistEncryptedSession(challenge.credentials, challenge.client);
+}
 
 function readCodeLength(type: unknown) {
   if (type && typeof type === "object" && "length" in type) {
@@ -76,8 +96,13 @@ async function sendLoginCode(
 
 export async function beginTelegramLogin(
   credentials: TelegramCredentials,
+  options?: { persistMode?: LoginPersistMode; isolated?: boolean },
 ): Promise<LoginChallenge> {
-  const client = await createTelegramClient(credentials);
+  const persistMode = options?.persistMode ?? "master";
+  const isolated = options?.isolated ?? persistMode !== "master";
+  const client = isolated
+    ? await createIsolatedTelegramClient(credentials)
+    : await createTelegramClient(credentials);
   const { phoneCodeHash, isCodeViaApp, codeLength } = await sendLoginCode(
     client,
     credentials,
@@ -89,6 +114,8 @@ export async function beginTelegramLogin(
     phoneCodeHash,
     isCodeViaApp,
     codeLength,
+    persistMode,
+    isolated,
   };
 }
 
@@ -113,7 +140,7 @@ export async function submitTelegramCode(
     throw new Error(getTelegramErrorMessage(error));
   }
 
-  await persistEncryptedSession(challenge.credentials, challenge.client);
+  await persistLoginSession(challenge);
   return "authorized";
 }
 
@@ -138,5 +165,5 @@ export async function submitTelegramPassword(
     throw new Error(getTelegramErrorMessage(error));
   }
 
-  await persistEncryptedSession(challenge.credentials, challenge.client);
+  await persistLoginSession(challenge);
 }

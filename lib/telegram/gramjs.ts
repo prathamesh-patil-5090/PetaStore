@@ -1,7 +1,7 @@
 import { ensureGramJsBrowserGlobals } from "@/lib/gramjs-polyfill";
 
 export async function loadGramJs() {
-  if (typeof window === "undefined") {
+  if (typeof indexedDB === "undefined") {
     throw new Error("GramJS can only run in the browser.");
   }
 

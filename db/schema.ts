@@ -19,6 +19,7 @@ export type MediaShard = {
   tgMessageId: number;
   size: number;
   iv: string;
+  plainSize?: number;
 };
 
 export type MediaExifRecord = {
@@ -33,7 +34,20 @@ export type MediaExifRecord = {
 export type WrappedSharePayload = {
   mediaItemId: string;
   wrappedFek: string;
+  filename?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  encryptionVersion?: number;
+  blockSize?: number | null;
+  shards?: MediaShard[];
+  thumbMsgId?: number | null;
+  thumbIv?: string | null;
 };
+
+export const secondaryAccountStatusEnum = pgEnum("secondary_account_status", [
+  "active",
+  "revoked",
+]);
 
 export const users = pgTable(
   "users",
@@ -69,6 +83,8 @@ export const mediaItems = pgTable(
     privacyMode: privacyModeEnum("privacy_mode").notNull().default("private"),
     ownerWrappedFek: text("owner_wrapped_fek").notNull(),
     fileIv: text("file_iv"),
+    encryptionVersion: integer("encryption_version").notNull().default(1),
+    blockSize: integer("block_size"),
     shards: jsonb("shards").$type<MediaShard[]>().notNull().default([]),
     tgTopicId: integer("tg_topic_id"),
     tgMessageId: integer("tg_message_id"),
@@ -170,6 +186,8 @@ export const shareLinks = pgTable(
       .$type<WrappedSharePayload[]>()
       .notNull()
       .default([]),
+    publicChannelId: text("public_channel_id"),
+    publicInviteLink: text("public_invite_link"),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -178,5 +196,32 @@ export const shareLinks = pgTable(
   (table) => [
     index("share_links_album_id_idx").on(table.albumId),
     index("share_links_created_by_idx").on(table.createdBy),
+  ],
+);
+
+export const secondaryAccounts = pgTable(
+  "secondary_accounts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    ownerId: uuid("owner_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    telegramUserId: text("telegram_user_id").notNull(),
+    displayName: text("display_name"),
+    publicKey: text("public_key").notNull(),
+    status: secondaryAccountStatusEnum("status").notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("secondary_accounts_owner_id_idx").on(table.ownerId),
+    index("secondary_accounts_user_id_idx").on(table.userId),
   ],
 );

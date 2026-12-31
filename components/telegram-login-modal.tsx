@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { LoaderCircleIcon, ShieldCheckIcon } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -28,12 +28,21 @@ import {
 } from "@/lib/telegram/auth";
 import { getTelegramErrorMessage } from "@/lib/telegram/errors";
 import type { TelegramCredentials } from "@/lib/telegram/client";
+import type { LoginPersistMode } from "@/lib/telegram/auth";
+import { requireSignedInMaster, saveTelegramDraft } from "@/lib/auth/master";
 
 type Step = "credentials" | "otp" | "password";
 
 type TelegramLoginModalProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  persistMode?: LoginPersistMode;
+  isolated?: boolean;
+  title?: string;
+  description?: string;
+  defaultApiId?: string;
+  defaultApiHash?: string;
+  defaultPhone?: string;
   onAuthorized: (payload: {
     credentials: TelegramCredentials;
     client: LoginChallenge["client"];
@@ -43,12 +52,19 @@ type TelegramLoginModalProps = {
 export function TelegramLoginModal({
   open,
   onOpenChange,
+  persistMode = "master",
+  isolated = persistMode !== "master",
+  title = "Connect Telegram",
+  description = "PetaStore talks to Telegram over MTProto in this browser. Your API credentials and encrypted session stay on this device.",
+  defaultApiId = "",
+  defaultApiHash = "",
+  defaultPhone = "",
   onAuthorized,
 }: TelegramLoginModalProps) {
   const [step, setStep] = useState<Step>("credentials");
-  const [apiId, setApiId] = useState("");
-  const [apiHash, setApiHash] = useState("");
-  const [phone, setPhone] = useState("");
+  const [apiId, setApiId] = useState(defaultApiId);
+  const [apiHash, setApiHash] = useState(defaultApiHash);
+  const [phone, setPhone] = useState(defaultPhone);
   const [otp, setOtp] = useState("");
   const [password, setPassword] = useState("");
   const [challenge, setChallenge] = useState<LoginChallenge | null>(null);
@@ -58,6 +74,24 @@ export function TelegramLoginModal({
   const canSubmitCredentials = useMemo(() => {
     return Boolean(apiId.trim() && apiHash.trim() && phone.trim());
   }, [apiHash, apiId, phone]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (defaultApiId) {
+        setApiId(defaultApiId);
+      }
+      if (defaultApiHash) {
+        setApiHash(defaultApiHash);
+      }
+      if (defaultPhone) {
+        setPhone(defaultPhone);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [defaultApiHash, defaultApiId, defaultPhone, open]);
 
   function resetFlow() {
     setStep("credentials");
@@ -72,11 +106,24 @@ export function TelegramLoginModal({
     setBusy(true);
     setError(null);
     try {
-      const nextChallenge = await beginTelegramLogin({
-        apiId: Number(apiId.trim()),
-        apiHash: apiHash.trim(),
-        phone: phone.trim(),
-      });
+      if (persistMode === "master") {
+        const master = await requireSignedInMaster();
+        if (master) {
+          await saveTelegramDraft(master.email, {
+            apiId: apiId.trim(),
+            apiHash: apiHash.trim(),
+            phone: phone.trim(),
+          });
+        }
+      }
+      const nextChallenge = await beginTelegramLogin(
+        {
+          apiId: Number(apiId.trim()),
+          apiHash: apiHash.trim(),
+          phone: phone.trim(),
+        },
+        { persistMode, isolated },
+      );
       setChallenge(nextChallenge);
       setStep("otp");
     } catch (err) {
@@ -147,11 +194,10 @@ export function TelegramLoginModal({
       >
         <DialogHeader>
           <DialogTitle className="font-title text-title-lg text-text-primary">
-            Connect Telegram
+            {title}
           </DialogTitle>
           <DialogDescription className="text-body-md text-text-muted">
-            PetaStore talks to Telegram over MTProto in this browser. Your API
-            credentials and encrypted session stay on this device.
+            {description}
           </DialogDescription>
         </DialogHeader>
 

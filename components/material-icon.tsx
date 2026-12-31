@@ -16,8 +16,8 @@ export function MaterialIcon({
   return (
     <span
       aria-hidden="true"
-      className={cn("material-symbols-outlined", filled && "filled", className)}
-      style={{ fontSize: size }}
+      className={cn("material-symbols-outlined shrink-0", filled && "filled", className)}
+      style={{ fontSize: size, width: size, height: size }}
     >
       {name}
     </span>

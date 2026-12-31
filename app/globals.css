@@ -82,10 +82,10 @@
   --spacing-2xl: 32px;
   --spacing-section: 48px;
   --spacing-rail-width: 240px;
-  --spacing-rail-collapsed: 64px;
+  --spacing-rail-collapsed: 72px;
   --spacing-topbar-height: 64px;
   --width-rail-width: 240px;
-  --width-rail-collapsed: 64px;
+  --width-rail-collapsed: 72px;
   --min-height-topbar-height: 64px;
 
   --container-3xs: 16rem;
@@ -223,12 +223,17 @@
 }
 
 .material-symbols-outlined {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
   width: 1em;
   height: 1em;
+  min-width: 1em;
+  min-height: 1em;
   line-height: 1 !important;
   box-sizing: content-box;
-  overflow: hidden;
+  overflow: visible;
   white-space: nowrap;
   direction: ltr;
   vertical-align: middle;
