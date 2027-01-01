@@ -30,7 +30,7 @@ export function sleep(ms: number) {
 
 export function isTransientTelegramError(error: unknown) {
   const message = getTelegramErrorMessage(error);
-  return /not connected|timeout|disconnect|network/i.test(message);
+  return /not connected|timeout|timed out|disconnect|network/i.test(message);
 }
 
 export async function withFloodWaitRetry<T>(

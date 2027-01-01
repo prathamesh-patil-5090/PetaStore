@@ -26,7 +26,6 @@ import {
 } from "@/lib/media/selection";
 import {
   ensureServiceWorkerControl,
-  registerStreamBridge,
   rememberMediaMetadata,
 } from "@/lib/media/stream-bridge";
 import type { GalleryMediaItem, VaultMediaItem } from "@/lib/media/types";
@@ -275,7 +274,6 @@ export function VaultWorkspace({
 
   useEffect(() => {
     void ensureServiceWorkerControl();
-    return registerStreamBridge(telegramUserId ?? "");
   }, [telegramUserId]);
 
   useEffect(() => {

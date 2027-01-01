@@ -17,6 +17,7 @@ import {
 import { formatPlaybackError } from "@/lib/media/playback-error";
 import { reframeLegacyPrivateVideo } from "@/lib/media/reframe";
 import { ensureServiceWorkerControl } from "@/lib/media/stream-bridge";
+import { rebuildTelegramClient } from "@/lib/telegram/client";
 import { formatBytes } from "@/lib/upload/format";
 import {
   DOWNLOAD_WORKERS,
@@ -168,7 +169,7 @@ function MediaLightboxInner({
       cancelled = true;
       unsubscribe();
     };
-  }, [item, mimeType, telegramUserId, retryNonce]);
+  }, [item.id, item.isVideo, item.sizeBytes, mimeType, telegramUserId, retryNonce]);
 
   function retryPlayback() {
     clearMediaItemCaches(item.id);
@@ -182,7 +183,9 @@ function MediaLightboxInner({
       bytesPerSecond: 0,
       workers: initialWorkers,
     });
-    setRetryNonce((value) => value + 1);
+    void rebuildTelegramClient().finally(() => {
+      setRetryNonce((value) => value + 1);
+    });
   }
 
   return (

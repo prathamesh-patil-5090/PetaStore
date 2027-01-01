@@ -16,7 +16,7 @@ import {
   DOWNLOAD_WORKERS,
   V1_DOWNLOAD_WORKERS,
 } from "@/lib/upload/constants";
-import { getActiveClient } from "@/lib/telegram/client";
+import { getReadyTelegramClient } from "@/lib/telegram/client";
 import {
   downloadMessageParallel,
   downloadPublicMessage,
@@ -248,7 +248,7 @@ export async function decryptThumbnail(item: VaultMediaItem) {
     return null;
   }
 
-  const client = getActiveClient();
+  const client = await getReadyTelegramClient();
   const vault = await getStoredVault();
   if (!client || !vault) {
     return null;
@@ -308,7 +308,7 @@ function rejectMediaFrameWaiters(mediaId: string, error: Error) {
 }
 
 async function runFramedPipeline(item: VaultMediaItem) {
-  const client = getActiveClient();
+  const client = await getReadyTelegramClient();
   const vault = await getStoredVault();
   if (!client || !vault) {
     throw new Error("Vault is locked.");
@@ -571,7 +571,7 @@ export async function decryptShard(
     return pending;
   }
 
-  const client = getActiveClient();
+  const client = await getReadyTelegramClient();
   const vault = await getStoredVault();
   if (!client || !vault) {
     throw new Error("Vault is locked.");
@@ -679,7 +679,7 @@ export async function readMediaRange(
   }
 
   if (item.privacyMode === "public" && item.shards.length <= 1) {
-    const client = getActiveClient();
+    const client = await getReadyTelegramClient();
     const vault = await getStoredVault();
     if (!client || !vault || !item.tgMessageId) {
       throw new Error("Public media is unavailable.");
@@ -760,7 +760,7 @@ export async function decryptMediaBlobUrl(
     const mimeType = mediaMimeType(item.mimeType, item.filename);
     const parts: Uint8Array[] = [];
     let received = 0;
-    const client = getActiveClient();
+    const client = await getReadyTelegramClient();
     const vault = await getStoredVault();
     if (!client || !vault) {
       throw new Error("Vault is locked.");

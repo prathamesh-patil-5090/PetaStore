@@ -4,7 +4,12 @@ import { returnBigInt } from "telegram/Helpers";
 import type { StoredVault } from "@/lib/db";
 import { withFloodWaitRetry } from "@/lib/telegram/flood";
 import { loadGramJs, type GramJsClient } from "@/lib/telegram/gramjs";
-import { ensureTelegramConnection } from "@/lib/telegram/client";
+import {
+  ensureTelegramConnection,
+  getReadyTelegramClient,
+  rebuildTelegramClient,
+  withTelegramTimeout,
+} from "@/lib/telegram/client";
 import { getTelegramErrorMessage } from "@/lib/telegram/errors";
 import { resolveVaultPeer } from "@/lib/telegram/upload";
 import { TELEGRAM_DOWNLOAD_ALIGN } from "@/lib/crypto/frames";
@@ -62,6 +67,23 @@ export function clearCachedChannelMessage(
   messageCache.delete(`${cacheScope}:${messageId}`);
 }
 
+export function clearAllCachedChannelMessages() {
+  messageCache.clear();
+}
+
+const TELEGRAM_RPC_TIMEOUT_MS = 20_000;
+
+let lastLiveClient: GramJsClient | null = null;
+
+async function liveTelegramClient(fallback: GramJsClient) {
+  const live = (await getReadyTelegramClient()) ?? fallback;
+  if (lastLiveClient && lastLiveClient !== live) {
+    messageCache.clear();
+  }
+  lastLiveClient = live;
+  return live;
+}
+
 export async function getChannelMessage(
   client: GramJsClient,
   peer: unknown,
@@ -74,8 +96,20 @@ export async function getChannelMessage(
     return cached;
   }
 
-  const messages = await withFloodWaitRetry(() =>
-    client.getMessages(peer as never, { ids: [messageId] }),
+  const messages = await withFloodWaitRetry(
+    async () => {
+      const live = await liveTelegramClient(client);
+      return withTelegramTimeout(
+        live.getMessages(peer as never, { ids: [messageId] }),
+        TELEGRAM_RPC_TIMEOUT_MS,
+        "Telegram message lookup timed out.",
+      );
+    },
+    {
+      reconnect: async () => {
+        await rebuildTelegramClient();
+      },
+    },
   );
   const message = messages[0];
   if (!message) {
@@ -194,9 +228,9 @@ async function fetchDownloadPart(
 ) {
   const { Api } = await loadGramJs();
   let activeDcId = dcId;
-  const requestOnce = async () => {
+  const requestOnce = async (activeClient: GramJsClient) => {
     const sender = activeDcId
-      ? await client.getSender(activeDcId)
+      ? await activeClient.getSender(activeDcId)
       : undefined;
     const request = new Api.upload.GetFile({
       location: location as never,
@@ -205,21 +239,34 @@ async function fetchDownloadPart(
       precise: true,
     });
     const result = sender
-      ? await client.invokeWithSender(request, sender)
-      : await client.invoke(request);
+      ? await activeClient.invokeWithSender(request, sender)
+      : await activeClient.invoke(request);
     if (result instanceof Api.upload.FileCdnRedirect) {
       throw new Error("Telegram CDN downloads are not supported.");
     }
     return toUint8Array(result.bytes);
   };
 
+  const run = async (activeClient: GramJsClient) =>
+    withTelegramTimeout(
+      requestOnce(activeClient),
+      TELEGRAM_RPC_TIMEOUT_MS,
+      "Telegram download timed out.",
+    );
+
   try {
-    return await requestOnce();
+    return await run(await liveTelegramClient(client));
   } catch (error) {
     const migrated = migrateDcId(error);
     if (migrated) {
       activeDcId = migrated;
-      return requestOnce();
+      return run(await liveTelegramClient(client));
+    }
+    const message = getTelegramErrorMessage(error);
+    if (/timed out|not connected|timeout|disconnect|network/i.test(message)) {
+      clearAllCachedChannelMessages();
+      const rebuilt = (await rebuildTelegramClient()) ?? client;
+      return run(rebuilt);
     }
     throw error;
   }
@@ -234,6 +281,7 @@ export async function downloadMessageParallel(
   cacheScope = "vault",
   onPart?: (offset: number, chunk: Uint8Array) => void,
 ) {
+  client = await liveTelegramClient(client);
   await ensureTelegramConnection(client);
   const options: ParallelDownloadOptions = {
     workers,
@@ -319,6 +367,7 @@ export async function downloadMessageBytes(
   onProgress?: (received: number, total: number) => void,
   cacheScope = "vault",
 ) {
+  client = await liveTelegramClient(client);
   await ensureTelegramConnection(client);
 
   const downloadOnce = async () => {

@@ -15,10 +15,14 @@ import {
   setUploadControl,
 } from "@/lib/db";
 import {
+  beginTelegramUploadSession,
+  endTelegramUploadSession,
   ensureTelegramConnection,
   getActiveClient,
+  rebuildTelegramClient,
   restoreTelegramClient,
 } from "@/lib/telegram/client";
+import { clearAllCachedChannelMessages } from "@/lib/telegram/download";
 import {
   sendEncryptedDocument,
   uploadEncryptedBlob,
@@ -407,6 +411,7 @@ export async function runUploadPipeline() {
   }
   running = true;
   const inflight = new Map<string, Promise<void>>();
+  let sessionStarted = false;
 
   try {
     while (true) {
@@ -425,6 +430,10 @@ export async function runUploadPipeline() {
         const next = ready.shift();
         if (!next) {
           break;
+        }
+        if (!sessionStarted) {
+          beginTelegramUploadSession();
+          sessionStarted = true;
         }
         const task = processJob(next)
           .catch((error) => handleJobFailure(next, error))
@@ -451,6 +460,15 @@ export async function runUploadPipeline() {
     }
   } finally {
     await Promise.allSettled(inflight.values());
+    if (sessionStarted) {
+      try {
+        await rebuildTelegramClient();
+        clearAllCachedChannelMessages();
+      } catch {
+        // Downloads will rebuild again if the socket is still unusable.
+      }
+      endTelegramUploadSession();
+    }
     running = false;
   }
 }

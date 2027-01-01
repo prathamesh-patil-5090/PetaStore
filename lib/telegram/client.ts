@@ -16,6 +16,13 @@ let activeClient: GramJsClient | null = null;
 let activeApiId: number | null = null;
 let activeApiHash: string | null = null;
 let isolatedClients: GramJsClient[] = [];
+let uploadSession: Promise<void> | null = null;
+let endUploadSession: (() => void) | null = null;
+let rebuildLock: Promise<GramJsClient | null> | null = null;
+let lastHealthyAt = 0;
+
+const TELEGRAM_HEALTH_TIMEOUT_MS = 8_000;
+const TELEGRAM_HEALTH_TTL_MS = 15_000;
 
 export type TelegramCredentials = {
   apiId: number;
@@ -45,6 +52,97 @@ export function getActiveCredentials() {
     return null;
   }
   return { apiId: activeApiId, apiHash: activeApiHash };
+}
+
+export function beginTelegramUploadSession() {
+  if (uploadSession) {
+    return;
+  }
+  uploadSession = new Promise<void>((resolve) => {
+    endUploadSession = resolve;
+  });
+}
+
+export function endTelegramUploadSession() {
+  endUploadSession?.();
+  endUploadSession = null;
+  uploadSession = null;
+}
+
+export async function waitForTelegramUploadSession() {
+  if (uploadSession) {
+    await uploadSession;
+  }
+}
+
+export async function withTelegramTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+) {
+  return withTimeout(promise, ms, message);
+}
+
+async function isTelegramClientHealthy(client: GramJsClient) {
+  if (Date.now() - lastHealthyAt < TELEGRAM_HEALTH_TTL_MS && client.connected) {
+    return true;
+  }
+  try {
+    await ensureTelegramConnection(client);
+    await withTimeout(
+      Promise.resolve(client.getMe()),
+      TELEGRAM_HEALTH_TIMEOUT_MS,
+      "Telegram ping timed out.",
+    );
+    lastHealthyAt = Date.now();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function rebuildTelegramClient() {
+  if (rebuildLock) {
+    return rebuildLock;
+  }
+
+  rebuildLock = (async () => {
+    const credentials = getActiveCredentials();
+    const current = activeClient;
+    if (!credentials || !current) {
+      return current;
+    }
+
+    const sessionString = current.session.save() as unknown as string;
+    lastHealthyAt = 0;
+    const client = await createTelegramClient(credentials, sessionString);
+    lastHealthyAt = Date.now();
+    return client;
+  })();
+
+  try {
+    return await rebuildLock;
+  } finally {
+    rebuildLock = null;
+  }
+}
+
+export async function getReadyTelegramClient() {
+  await waitForTelegramUploadSession();
+  if (rebuildLock) {
+    await rebuildLock;
+  }
+
+  let client = activeClient;
+  if (!client) {
+    return null;
+  }
+
+  if (await isTelegramClientHealthy(client)) {
+    return client;
+  }
+
+  return rebuildTelegramClient();
 }
 
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -109,7 +207,11 @@ export async function createTelegramClient(
 ) {
   if (activeClient) {
     try {
-      await activeClient.disconnect();
+      await withTimeout(
+        activeClient.disconnect(),
+        5_000,
+        "Telegram disconnect timed out.",
+      );
     } catch {
       // Ignore disconnect errors from a stale socket.
     }
