@@ -9,9 +9,9 @@ import {
   DEFAULT_MASTER_EMAIL,
   isMasterEmail,
   loadTelegramFormDefaults,
-  requireSignedInMaster,
   signOutMaster,
 } from "@/lib/auth/master";
+import { resolveSignedInAccount } from "@/lib/auth/account";
 
 function GoogleMark() {
   return (
@@ -51,8 +51,8 @@ export function LoginScreen() {
           setError("Google sign-in did not complete. Try again.");
         }
 
-        const master = await requireSignedInMaster();
-        if (master) {
+        const account = await resolveSignedInAccount();
+        if (account) {
           router.replace("/");
           return;
         }
@@ -61,7 +61,7 @@ export function LoginScreen() {
         const email = session.data?.user?.email ?? null;
         if (email && !isMasterEmail(email)) {
           await signOutMaster();
-          setError(`This vault is bound to ${DEFAULT_MASTER_EMAIL}.`);
+          setError("This Google account is not invited to view the vault.");
         }
 
         const stored = await loadTelegramFormDefaults(DEFAULT_MASTER_EMAIL);
@@ -129,8 +129,8 @@ export function LoginScreen() {
             Sign in to your vault
           </h1>
           <p className="text-pretty font-body text-body-md text-text-muted">
-            Authenticate with your Google account, then unlock the vault
-            passphrase on each new device to decrypt your media.
+            Sign in with the owner Gmail account, or with a Gmail account the
+            owner invited as a read-only viewer.
           </p>
         </div>
 
@@ -148,7 +148,7 @@ export function LoginScreen() {
           </button>
 
           <p className="text-center font-mono text-mono-sm text-text-muted">
-            Master user · {DEFAULT_MASTER_EMAIL}
+            Owner · {DEFAULT_MASTER_EMAIL}
           </p>
 
           <div className="flex items-center justify-center gap-sm pt-xs">

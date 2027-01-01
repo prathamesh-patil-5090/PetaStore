@@ -10,11 +10,17 @@ import {
 } from "@/components/vault-passphrase-modal";
 import { VaultWorkspace } from "@/components/vault-workspace";
 import { logoutVaultSession } from "@/lib/auth/logout";
+import { resolveSignedInAccount } from "@/lib/auth/account";
 import {
   loadTelegramFormDefaults,
-  requireSignedInMaster,
   saveTelegramDraft,
 } from "@/lib/auth/master";
+import { restoreViewerVault } from "@/lib/access/viewer";
+import { syncViewerLibraryGrant } from "@/lib/access/secondary";
+import { encryptStoredFilenames } from "@/lib/media/filenames";
+import { obfuscateVaultTelegramFilenames } from "@/lib/telegram/obfuscate-filenames";
+import { setViewerGrantFeks } from "@/lib/media/decrypt";
+import { setTelegramPersistMode } from "@/lib/telegram/client";
 import {
   syncTelegramSessionBackup,
   type TelegramSessionBackup,
@@ -70,6 +76,7 @@ export function AppShell() {
     useState<VaultPassphraseMode | null>(null);
   const [passphraseBusy, setPassphraseBusy] = useState(false);
   const [passphraseError, setPassphraseError] = useState<string | null>(null);
+  const [readOnly, setReadOnly] = useState(false);
 
   async function finishVaultReady(
     record: StoredVault,
@@ -88,12 +95,19 @@ export function AppShell() {
       // The vault can still open if the encrypted backup upload fails.
     });
     setPassphraseError(null);
-    startUploadWorker();
+    if (!readOnly) {
+      startUploadWorker();
+      watchUploadLifecycle(() => true);
+      void holdUploadWakeLock();
+      void encryptStoredFilenames(identity.telegramUserId).catch(() => undefined);
+      void syncViewerLibraryGrant(identity.telegramUserId).catch(() => undefined);
+      void obfuscateVaultTelegramFilenames(identity.telegramUserId).catch(
+        () => undefined,
+      );
+    }
     void registerUploadServiceWorker();
     unregisterStreamBridge?.();
     unregisterStreamBridge = registerStreamBridge(identity.telegramUserId);
-    watchUploadLifecycle(() => true);
-    void holdUploadWakeLock();
     setStatus("ready");
     setError(null);
     setLoginOpen(false);
@@ -174,17 +188,52 @@ export function AppShell() {
 
     async function boot() {
       try {
-        const master = await requireSignedInMaster();
+        const account = await resolveSignedInAccount();
         if (cancelled) {
           return;
         }
-        if (!master) {
+        if (!account) {
           router.replace("/login");
           return;
         }
 
-        setMasterEmail(master.email);
-        const defaults = await loadTelegramFormDefaults(master.email);
+        setMasterEmail(account.email);
+        if (account.role === "viewer") {
+          setReadOnly(true);
+          setBusyLabel("Opening the read-only vault…");
+          try {
+            const restored = await restoreViewerVault();
+            if (cancelled) {
+              return;
+            }
+            setVault(restored.vault);
+            setPhone(restored.credentials.phone);
+            setTelegramUserId(restored.ownerTelegramUserId);
+            setBusyLabel(restored.statusLabel);
+            void registerUploadServiceWorker();
+            unregisterStreamBridge?.();
+            unregisterStreamBridge = registerStreamBridge(
+              restored.ownerTelegramUserId,
+            );
+            setStatus("ready");
+            setError(null);
+          } catch (err) {
+            if (!cancelled) {
+              setError(
+                err instanceof Error
+                  ? err.message
+                  : "Could not open the read-only vault.",
+              );
+              setStatus("error");
+            }
+          }
+          return;
+        }
+
+        setReadOnly(false);
+        setTelegramPersistMode("master");
+        setViewerGrantFeks(null);
+        const defaults = await loadTelegramFormDefaults(account.email);
         if (defaults) {
           setCredentialsSaved(true);
           setSavedApiId(defaults.apiId);
@@ -263,6 +312,7 @@ export function AppShell() {
         telegramUserId={telegramUserId}
         statusLabel={statusLabel}
         connected={status === "ready"}
+        readOnly={readOnly}
         onLockVault={() => void handleLogout()}
         onConnect={() => setLoginOpen(true)}
       />
@@ -273,6 +323,7 @@ export function AppShell() {
         error={passphraseError}
         onSubmit={handlePassphraseSubmit}
       />
+      {readOnly ? null : (
       <TelegramLoginModal
         open={loginOpen}
         onOpenChange={setLoginOpen}
@@ -306,6 +357,7 @@ export function AppShell() {
           }
         }}
       />
+      )}
     </>
   );
 }

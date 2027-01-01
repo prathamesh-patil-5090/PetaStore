@@ -1,6 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 
 import { getDb, mediaAccessGrants, mediaItems, users } from "@/db";
+import { requireMasterWrite } from "@/lib/auth/session-server";
 import { jsonPayloadTooLarge, requireJson } from "@/lib/json-guard";
 
 type GrantBody = {
@@ -10,6 +11,10 @@ type GrantBody = {
 };
 
 export async function GET(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
@@ -41,6 +46,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (jsonPayloadTooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }
@@ -102,6 +111,10 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   const url = new URL(request.url);
   const telegramUserId = url.searchParams.get("telegramUserId");
   const granteeId = url.searchParams.get("granteeId");

@@ -18,20 +18,31 @@ type AppSidebarProps = {
   fingerprint?: string;
   mobileOpen: boolean;
   onMobileOpenChange: (open: boolean) => void;
+  viewer?: boolean;
 };
 
 function NavLinks({
   active,
   collapsed,
   onNavigate,
+  viewer = false,
 }: {
   active: AppNavId;
   collapsed: boolean;
   onNavigate?: () => void;
+  viewer?: boolean;
 }) {
+  const items = viewer
+    ? APP_NAV_ITEMS.filter((item) => item.id !== "access-control")
+    : APP_NAV_ITEMS;
   return (
     <nav aria-label="Vault sections" className="flex flex-col gap-lg">
-      {APP_NAV_GROUPS.map((group) => (
+      {APP_NAV_GROUPS.map((group) => {
+        const groupItems = items.filter((item) => item.group === group.id);
+        if (groupItems.length === 0) {
+          return null;
+        }
+        return (
         <div key={group.id} className="flex flex-col gap-xs">
           {collapsed ? (
             <span className="sr-only">{group.label}</span>
@@ -40,7 +51,7 @@ function NavLinks({
               {group.label}
             </p>
           )}
-          {APP_NAV_ITEMS.filter((item) => item.group === group.id).map((item) => {
+          {groupItems.map((item) => {
             const isActive = active === item.id;
             return (
               <Link
@@ -79,7 +90,8 @@ function NavLinks({
             );
           })}
         </div>
-      ))}
+        );
+      })}
     </nav>
   );
 }
@@ -91,6 +103,7 @@ export function AppSidebar({
   fingerprint = "0x7a2f...c91b",
   mobileOpen,
   onMobileOpenChange,
+  viewer = false,
 }: AppSidebarProps) {
   const [collapsed, setCollapsed] = useState(false);
 
@@ -149,7 +162,7 @@ export function AppSidebar({
             </button>
           </div>
 
-          <NavLinks active={active} collapsed={collapsed} />
+          <NavLinks active={active} collapsed={collapsed} viewer={viewer} />
         </div>
 
         <div className={`border-t border-border-subtle ${collapsed ? "px-sm py-lg" : "p-lg"}`}>
@@ -214,6 +227,7 @@ export function AppSidebar({
               <NavLinks
                 active={active}
                 collapsed={false}
+                viewer={viewer}
                 onNavigate={() => onMobileOpenChange(false)}
               />
             </div>

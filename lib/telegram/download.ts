@@ -14,6 +14,7 @@ import { getTelegramErrorMessage } from "@/lib/telegram/errors";
 import { resolveVaultPeer } from "@/lib/telegram/upload";
 import { TELEGRAM_DOWNLOAD_ALIGN } from "@/lib/crypto/frames";
 import {
+  DOWNLOAD_WORKERS,
   PARALLEL_DOWNLOAD_THRESHOLD_BYTES,
   UPLOAD_PART_SIZE_BYTES,
   V1_DOWNLOAD_WORKERS,
@@ -377,13 +378,15 @@ export async function downloadMessageBytes(
     }
 
     const totalHint = toByteCount(message.file?.size ?? 0);
-    if (totalHint >= PARALLEL_DOWNLOAD_THRESHOLD_BYTES) {
+    if (totalHint > 0) {
       try {
         return await downloadMessageParallel(
           client,
           peer,
           messageId,
-          V1_DOWNLOAD_WORKERS,
+          totalHint >= PARALLEL_DOWNLOAD_THRESHOLD_BYTES
+            ? DOWNLOAD_WORKERS
+            : 1,
           onProgress,
           cacheScope,
         );

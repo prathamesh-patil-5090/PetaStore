@@ -7,19 +7,12 @@ import { resolveVaultPeer } from "@/lib/telegram/upload";
 import { getStoredVault } from "@/lib/db";
 import { clearMediaItemCaches } from "@/lib/media/decrypt";
 import { forgetMediaMetadata } from "@/lib/media/stream-bridge";
-import type { VaultMediaItem } from "@/lib/media/types";
+import { fetchVaultMediaItem } from "@/lib/media/filenames";
 
 const TELEGRAM_DELETE_BATCH = 100;
 
 async function fetchMediaDetail(mediaId: string, telegramUserId: string) {
-  const response = await fetch(
-    `/api/media/${mediaId}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
-  );
-  const payload = (await response.json()) as { item?: VaultMediaItem; error?: string };
-  if (!response.ok || !payload.item) {
-    throw new Error(payload.error ?? "Could not load media metadata.");
-  }
-  return payload.item;
+  return fetchVaultMediaItem(mediaId, telegramUserId);
 }
 
 async function deleteMessageBatches(

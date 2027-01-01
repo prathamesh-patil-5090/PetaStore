@@ -1,6 +1,7 @@
 import { and, eq, inArray } from "drizzle-orm";
 
 import { albumItems, albums, getDb, mediaItems, users } from "@/db";
+import { canReadVault, requireMasterWrite } from "@/lib/auth/session-server";
 import { jsonPayloadTooLarge, requireJson } from "@/lib/json-guard";
 
 type AlbumPatchBody = {
@@ -16,6 +17,9 @@ export async function GET(
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
+  }
+  if (!(await canReadVault(telegramUserId))) {
+    return Response.json({ error: "You cannot read this vault." }, { status: 403 });
   }
 
   const db = getDb();
@@ -68,6 +72,10 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (jsonPayloadTooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }

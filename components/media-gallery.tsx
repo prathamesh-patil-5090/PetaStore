@@ -25,6 +25,7 @@ type MediaGalleryProps = {
   onDesktopSelect: (item: GalleryMediaItem, event: MouseEvent) => void;
   onTouchHold: (item: GalleryMediaItem) => void;
   onTouchTap: (item: GalleryMediaItem) => void;
+  readOnly?: boolean;
 };
 
 function PrivacyBadge({ item }: { item: GalleryMediaItem }) {
@@ -97,6 +98,7 @@ export function MediaGallery({
   onDesktopSelect,
   onTouchHold,
   onTouchTap,
+  readOnly = false,
 }: MediaGalleryProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -315,6 +317,7 @@ export function MediaGallery({
                   <div className="hidden shrink-0 md:block">
                     <PrivacyBadge item={item} />
                   </div>
+                  {readOnly ? null : (
                   <div className="flex shrink-0 items-center gap-sm">
                     <button
                       type="button"
@@ -346,6 +349,7 @@ export function MediaGallery({
                       Delete
                     </button>
                   </div>
+                  )}
                 </article>
               </div>
             );
@@ -414,14 +418,17 @@ export function MediaGallery({
                     <div className="pointer-events-none absolute top-3 right-3">
                       <PrivacyBadge item={item} />
                     </div>
-                    <div className="flex items-center justify-between gap-sm border-t border-border-subtle bg-surface-elevated p-md">
-                      <span className="truncate font-label text-label-md text-text-primary">
-                        {item.filename}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-sm">
-                        <span className="font-mono text-mono-sm text-text-muted tabular-nums">
+                    <div className="grid gap-sm border-t border-border-subtle bg-surface-elevated p-md">
+                      <div className="flex items-center justify-between gap-sm">
+                        <span className="truncate font-label text-label-md text-text-primary">
+                          {item.filename}
+                        </span>
+                        <span className="shrink-0 font-mono text-mono-sm text-text-muted tabular-nums">
                           {formatBytes(item.sizeBytes)}
                         </span>
+                      </div>
+                      {readOnly ? null : (
+                      <div className="flex items-center gap-sm">
                         <button
                           type="button"
                           disabled={busyId === item.id}
@@ -452,6 +459,7 @@ export function MediaGallery({
                           Delete
                         </button>
                       </div>
+                      )}
                     </div>
                   </article>
                 );

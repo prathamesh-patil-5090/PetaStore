@@ -20,6 +20,11 @@ let uploadSession: Promise<void> | null = null;
 let endUploadSession: (() => void) | null = null;
 let rebuildLock: Promise<GramJsClient | null> | null = null;
 let lastHealthyAt = 0;
+let persistMasterBackup = true;
+
+export function setTelegramPersistMode(mode: "master" | "viewer") {
+  persistMasterBackup = mode === "master";
+}
 
 const TELEGRAM_HEALTH_TIMEOUT_MS = 8_000;
 const TELEGRAM_HEALTH_TTL_MS = 15_000;
@@ -278,6 +283,10 @@ export async function persistEncryptedSession(
   await setStoredCredentials(record);
   if (master?.email) {
     await setMasterTelegramCredentials(master.email, record);
+  }
+
+  if (!persistMasterBackup) {
+    return;
   }
 
   void import("@/lib/auth/telegram-session-backup")

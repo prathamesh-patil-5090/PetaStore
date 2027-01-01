@@ -279,6 +279,21 @@ export async function setUploadControl(paused: boolean) {
   );
 }
 
+export async function getViewerPrivateKey() {
+  const db = await getDb();
+  return db.get("keys", "viewer-private");
+}
+
+export async function setViewerPrivateKey(value: CryptoKey) {
+  const db = await getDb();
+  await db.put("keys", value, "viewer-private");
+}
+
+export async function clearViewerPrivateKey() {
+  const db = await getDb();
+  await db.delete("keys", "viewer-private");
+}
+
 export async function getStoredSecondaryCredentials() {
   const db = await getDb();
   return db.get("secondarySession", "secondary");

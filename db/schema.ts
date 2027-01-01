@@ -73,6 +73,7 @@ export const users = pgTable(
   {
     id: uuid("id").defaultRandom().primaryKey(),
     telegramUserId: text("telegram_user_id"),
+    email: text("email"),
     encryptedMasterKey: text("encrypted_master_key").notNull(),
     salt: text("salt").notNull(),
     publicKey: text("public_key").notNull(),
@@ -87,6 +88,7 @@ export const users = pgTable(
   },
   (table) => [
     uniqueIndex("users_telegram_user_id_idx").on(table.telegramUserId),
+    uniqueIndex("users_email_idx").on(table.email),
   ],
 );
 
@@ -229,9 +231,11 @@ export const secondaryAccounts = pgTable(
     userId: uuid("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    telegramUserId: text("telegram_user_id").notNull(),
+    telegramUserId: text("telegram_user_id"),
+    viewerEmail: text("viewer_email"),
     displayName: text("display_name"),
     publicKey: text("public_key").notNull(),
+    wrappedSession: text("wrapped_session"),
     status: secondaryAccountStatusEnum("status").notNull().default("active"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -242,6 +246,7 @@ export const secondaryAccounts = pgTable(
   },
   (table) => [
     uniqueIndex("secondary_accounts_owner_id_idx").on(table.ownerId),
+    uniqueIndex("secondary_accounts_viewer_email_idx").on(table.viewerEmail),
     index("secondary_accounts_user_id_idx").on(table.userId),
   ],
 );

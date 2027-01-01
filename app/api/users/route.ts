@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 
 import { getDb, users } from "@/db";
+import { requireMasterWrite } from "@/lib/auth/session-server";
 import { MAX_METADATA_JSON_BYTES } from "@/lib/upload/constants";
 
 const KEY_WRAP_PASSPHRASE = 2;
@@ -48,6 +49,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (tooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }

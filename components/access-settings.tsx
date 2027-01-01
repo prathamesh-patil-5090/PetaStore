@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppSidebar, MobileNavButton } from "@/components/app-sidebar";
 import { MaterialIcon } from "@/components/material-icon";
 import { TelegramLoginModal } from "@/components/telegram-login-modal";
+import { resolveSignedInAccount } from "@/lib/auth/account";
 import {
   VaultPassphraseModal,
   type VaultPassphraseMode,
@@ -14,17 +15,19 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   grantLibraryToSecondary,
-  linkSecondaryAccount,
+  inviteGmailViewer,
   revokeSecondaryAccess,
   type SecondaryAccountRecord,
+  syncViewerLibraryGrant,
 } from "@/lib/access/secondary";
+import { fetchVaultMediaList } from "@/lib/media/filenames";
 import { createAlbumShareLink, ensureShareAlbum } from "@/lib/access/share";
 import { logoutVaultSession } from "@/lib/auth/logout";
 import {
   loadTelegramFormDefaults,
   requireSignedInMaster,
 } from "@/lib/auth/master";
-import { getStoredSecondaryCredentials, getStoredShareKey } from "@/lib/db";
+import { getStoredShareKey } from "@/lib/db";
 import { getActiveClient, getActiveCredentials } from "@/lib/telegram/client";
 import {
   restoreMasterTelegram,
@@ -32,7 +35,6 @@ import {
 } from "@/lib/telegram/master-restore";
 import type { TelegramSessionBackup } from "@/lib/auth/telegram-session-backup";
 import { getTelegramErrorMessage } from "@/lib/telegram/errors";
-import { restoreSecondaryTelegramClient } from "@/lib/telegram/secondary-session";
 import { ensurePetaStoreVault } from "@/lib/telegram/vault";
 import {
   completeVaultPassphraseSetup,
@@ -63,10 +65,10 @@ export function AccessSettings() {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [masterLoginOpen, setMasterLoginOpen] = useState(false);
-  const [secondaryLoginOpen, setSecondaryLoginOpen] = useState(false);
   const [account, setAccount] = useState<SecondaryAccountRecord | null>(null);
-  const [sessionLinked, setSessionLinked] = useState(false);
+  const [viewerEmail, setViewerEmail] = useState("");
   const [grantCount, setGrantCount] = useState(0);
+  const [shareProgress, setShareProgress] = useState<string | null>(null);
   const [albums, setAlbums] = useState<AlbumRow[]>([]);
   const [links, setLinks] = useState<ShareRow[]>([]);
   const [media, setMedia] = useState<MediaRow[]>([]);
@@ -84,7 +86,7 @@ export function AccessSettings() {
   const [loggingOut, setLoggingOut] = useState(false);
 
   const loadAccessState = useCallback(async (userId: string) => {
-    const [accountPayload, grantPayload, albumPayload, linkPayload, mediaPayload, stored] =
+    const [accountPayload, grantPayload, albumPayload, linkPayload, mediaPayload] =
       await Promise.all([
         fetch(`/api/secondary-accounts?telegramUserId=${encodeURIComponent(userId)}`).then((res) =>
           res.json(),
@@ -96,11 +98,11 @@ export function AccessSettings() {
         fetch(`/api/share-links?telegramUserId=${encodeURIComponent(userId)}`).then((res) =>
           res.json(),
         ),
-        fetch(`/api/media?telegramUserId=${encodeURIComponent(userId)}`).then((res) => res.json()),
-        getStoredSecondaryCredentials(),
+        fetchVaultMediaList(userId).then((items) => ({ items })),
       ]);
 
-    setAccount(accountPayload.account ?? null);
+    const nextAccount = (accountPayload.account ?? null) as SecondaryAccountRecord | null;
+    setAccount(nextAccount);
     setGrantCount((grantPayload.grants ?? []).length);
     setAlbums(albumPayload.albums ?? []);
     setLinks(linkPayload.links ?? []);
@@ -110,14 +112,26 @@ export function AccessSettings() {
         filename: item.filename,
       })),
     );
-    setSessionLinked(Boolean(stored?.telegramUserId));
+    if (nextAccount?.viewerEmail) {
+      setViewerEmail(nextAccount.viewerEmail);
+    }
     if (!selectedAlbumId && albumPayload.albums?.[0]?.id) {
       setSelectedAlbumId(albumPayload.albums[0].id);
     }
+    return nextAccount;
   }, [selectedAlbumId]);
 
   const bootMaster = useCallback(async () => {
     try {
+      const accountSession = await resolveSignedInAccount();
+      if (!accountSession) {
+        router.replace("/login");
+        return;
+      }
+      if (accountSession.role === "viewer") {
+        router.replace("/");
+        return;
+      }
       const master = await requireSignedInMaster();
       if (!master) {
         router.replace("/login");
@@ -165,8 +179,16 @@ export function AccessSettings() {
       setPassphraseMode(null);
       setTelegramUserId(gate.identity.telegramUserId);
       setConnected(true);
-      await restoreSecondaryTelegramClient().catch(() => null);
-      await loadAccessState(gate.identity.telegramUserId);
+      const linked = await loadAccessState(gate.identity.telegramUserId);
+      if (linked?.status === "active" && linked.enrolled) {
+        try {
+          const count = await syncViewerLibraryGrant(gate.identity.telegramUserId);
+          setNotice(`Viewer can read ${count} files across every album.`);
+          await loadAccessState(gate.identity.telegramUserId);
+        } catch {
+          // The owner can grant again after the viewer enrolls.
+        }
+      }
       setError(null);
     } catch (err) {
       setError(getTelegramErrorMessage(err));
@@ -186,24 +208,20 @@ export function AccessSettings() {
 
   const canShare = useMemo(() => media.length > 0, [media.length]);
 
-  async function handleLinkSecondary(client: Parameters<typeof linkSecondaryAccount>[0]["secondaryClient"], phone: string) {
+  async function handleLinkSecondary() {
     if (!telegramUserId) {
       return;
     }
     setBusy("link");
     setError(null);
     try {
-      const linked = await linkSecondaryAccount({
-        telegramUserId,
-        secondaryClient: client,
-        secondaryPhone: phone,
-      });
+      const linked = await inviteGmailViewer(telegramUserId, viewerEmail);
       setNotice(
-        `Linked ${linked.displayName ?? linked.telegramUserId} with read-only vault access.`,
+        `Invited ${linked.viewerEmail ?? viewerEmail}. After they sign in once, unlock this vault to share every album as read-only.`,
       );
       await loadAccessState(telegramUserId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : getTelegramErrorMessage(err));
+      setError(err instanceof Error ? err.message : "Could not invite that Gmail account.");
     } finally {
       setBusy(null);
     }
@@ -217,7 +235,7 @@ export function AccessSettings() {
     setError(null);
     try {
       const count = await grantLibraryToSecondary(telegramUserId, activeAccount);
-      setNotice(`Wrapped ${count} file keys for the secondary account.`);
+      setNotice(`Granted read-only access for ${count} files.`);
       await loadAccessState(telegramUserId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not grant library access.");
@@ -235,7 +253,7 @@ export function AccessSettings() {
     try {
       const result = await revokeSecondaryAccess(telegramUserId);
       setNotice(
-        `Revoked access, deleted ${result.deletedGrants} grants, and kicked the secondary Telegram user from the vault.`,
+        `Revoked viewer access and deleted ${result.deletedGrants} grants.`,
       );
       await loadAccessState(telegramUserId);
     } catch (err) {
@@ -261,13 +279,18 @@ export function AccessSettings() {
           media.map((item) => item.id),
         );
       }
-      const created = await createAlbumShareLink({ telegramUserId, albumId });
+      const created = await createAlbumShareLink({
+        telegramUserId,
+        albumId,
+        onProgress: setShareProgress,
+      });
       setCreatedUrl(created.url);
       setNotice("Share link created. The decryption key stays in the URL fragment.");
       await loadAccessState(telegramUserId);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create share link.");
     } finally {
+      setShareProgress(null);
       setBusy(null);
     }
   }
@@ -322,7 +345,6 @@ export function AccessSettings() {
         setPassphraseMode(null);
         setTelegramUserId(telegramUserId);
         setConnected(true);
-        await restoreSecondaryTelegramClient().catch(() => null);
         await loadAccessState(telegramUserId);
         setError(null);
         return;
@@ -339,7 +361,6 @@ export function AccessSettings() {
       setPassphraseMode(null);
       setTelegramUserId(ready.identity.telegramUserId);
       setConnected(true);
-      await restoreSecondaryTelegramClient().catch(() => null);
       await loadAccessState(ready.identity.telegramUserId);
       setError(null);
     } catch (err) {
@@ -451,29 +472,43 @@ export function AccessSettings() {
             <section className="rounded-card border border-border-subtle bg-surface-elevated p-xl">
               <h2 className="font-title text-title-lg">Secondary account</h2>
               <p className="mt-sm text-body-md text-text-muted">
-                A restricted read-only Telegram StringSession can view the vault. File keys are
-                wrapped to that account&apos;s public key and stored in media_access_grants.
+                Invite a Gmail account as a read-only viewer. After they sign in
+                and you unlock this vault, they can see every album. They cannot
+                upload, change, or delete files.
               </p>
+              <label className="mt-lg grid gap-1.5">
+                <span className="font-label text-label-md">Viewer Gmail</span>
+                <input
+                  className="h-10 rounded-input border border-border-subtle bg-canvas px-md text-body-md"
+                  type="email"
+                  value={viewerEmail}
+                  onChange={(event) => setViewerEmail(event.target.value)}
+                  placeholder="friend@gmail.com"
+                />
+              </label>
               <dl className="mt-lg grid gap-sm font-mono text-mono-sm">
                 <div>Status: {activeAccount ? "active" : "not linked"}</div>
-                <div>Telegram user: {activeAccount?.telegramUserId ?? "—"}</div>
+                <div>Viewer Gmail: {activeAccount?.viewerEmail ?? "—"}</div>
                 <div>Display name: {activeAccount?.displayName ?? "—"}</div>
-                <div>Read-only session: {sessionLinked ? "stored on this device" : "missing"}</div>
+                <div>
+                  Viewer device: {activeAccount?.enrolled ? "signed in once" : "waiting for first login"}
+                </div>
+                <div>Access grant: {activeAccount?.granted ? "ready" : "not granted"}</div>
                 <div>Active grants: {grantCount}</div>
               </dl>
               <div className="mt-lg flex flex-wrap gap-sm">
                 <Button
-                  disabled={!vaultReady || busy !== null}
-                  onClick={() => setSecondaryLoginOpen(true)}
+                  disabled={!vaultReady || busy !== null || !viewerEmail.trim()}
+                  onClick={() => void handleLinkSecondary()}
                 >
-                  {activeAccount ? "Relink secondary session" : "Link secondary account"}
+                  {activeAccount ? "Update viewer Gmail" : "Link Gmail viewer"}
                 </Button>
                 <Button
                   variant="outline"
                   disabled={!activeAccount || busy !== null}
                   onClick={() => void handleGrantLibrary()}
                 >
-                  Grant current library
+                  Grant all albums
                 </Button>
                 <Button
                   variant="destructive"
@@ -522,8 +557,11 @@ export function AccessSettings() {
                 disabled={!canShare || busy !== null}
                 onClick={() => void handleCreateShare()}
               >
-                Create share link
+                {busy === "share" ? "Creating share link…" : "Create share link"}
               </Button>
+              {shareProgress ? (
+                <p className="mt-md text-body-md text-text-muted">{shareProgress}</p>
+              ) : null}
               {createdUrl ? (
                 <p className="mt-md break-all font-mono text-mono-sm text-text-muted">{createdUrl}</p>
               ) : null}
@@ -605,19 +643,6 @@ export function AccessSettings() {
           setBooting(true);
           setError(null);
           await bootMaster();
-        }}
-      />
-      <TelegramLoginModal
-        open={secondaryLoginOpen}
-        onOpenChange={setSecondaryLoginOpen}
-        persistMode="secondary"
-        isolated
-        title="Link secondary Telegram account"
-        description="Sign in the restricted read-only account. The master session stays connected, and the secondary StringSession is stored encrypted on this device."
-        defaultApiId={apiId}
-        defaultApiHash={apiHash}
-        onAuthorized={async ({ client, credentials }) => {
-          await handleLinkSecondary(client, credentials.phone);
         }}
       />
       </div>

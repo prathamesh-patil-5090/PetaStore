@@ -27,10 +27,22 @@ import { formatPlaybackError } from "@/lib/media/playback-error";
 import { resolveVaultPeer } from "@/lib/telegram/upload";
 import { getStoredVault } from "@/lib/db";
 import { loadVaultMasterKey } from "@/lib/upload/identity";
+import { unwrapFekFromGrant } from "@/lib/crypto/sharing";
+import { getViewerPrivateKey } from "@/lib/db";
 import { GCM_TAG_BYTES, type VaultMediaItem } from "@/lib/media/types";
 import type { MediaShard } from "@/db/schema";
 
 const fekCache = new Map<string, CryptoKey>();
+let viewerGrantFeks: Map<string, string> | null = null;
+
+export function setViewerGrantFeks(
+  grants: Array<{ mediaItemId: string; wrappedFek: string }> | null,
+) {
+  viewerGrantFeks = grants
+    ? new Map(grants.map((grant) => [grant.mediaItemId, grant.wrappedFek]))
+    : null;
+  fekCache.clear();
+}
 const thumbCache = new Map<string, string>();
 const shardCache = new Map<string, Uint8Array>();
 const frameCache = new Map<string, Uint8Array>();
@@ -229,6 +241,17 @@ export async function unwrapMediaFek(item: VaultMediaItem) {
   if (cached) {
     return cached;
   }
+  if (viewerGrantFeks) {
+    const wrappedFek = viewerGrantFeks.get(item.id);
+    const privateKey = await getViewerPrivateKey();
+    if (!wrappedFek || !privateKey) {
+      throw new Error("This file is not granted to the viewer account.");
+    }
+    const fek = await unwrapFekFromGrant(wrappedFek, privateKey);
+    fekCache.set(item.id, fek);
+    return fek;
+  }
+
   const masterKey = await loadVaultMasterKey();
   const fek = await unwrapFekWithMasterKey(item.ownerWrappedFek, masterKey);
   fekCache.set(item.id, fek);

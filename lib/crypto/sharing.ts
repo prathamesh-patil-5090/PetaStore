@@ -95,6 +95,70 @@ export async function decryptUserPrivateKey(
   return importPrivateKey(pkcs8);
 }
 
+export type HybridWrappedPayload = {
+  wrappedKey: string;
+  blob: string;
+};
+
+export async function wrapBytesForRecipient(
+  plaintext: Uint8Array,
+  recipientPublicKey: CryptoKey | string,
+): Promise<string> {
+  const publicKey =
+    typeof recipientPublicKey === "string"
+      ? await importPublicKey(recipientPublicKey)
+      : recipientPublicKey;
+  const contentKey = await getSubtle().generateKey(
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const iv = generateIv();
+  const ciphertext = await getSubtle().encrypt(
+    { name: "AES-GCM", iv },
+    contentKey,
+    toCryptoBytes(plaintext),
+  );
+  const wrappedKey = await getSubtle().wrapKey("raw", contentKey, publicKey, {
+    name: "RSA-OAEP",
+  });
+
+  return JSON.stringify({
+    wrappedKey: bytesToBase64(arrayBufferToBytes(wrappedKey)),
+    blob: serializeAesGcmBlob({
+      iv: bytesToBase64(iv),
+      ciphertext: bytesToBase64(arrayBufferToBytes(ciphertext)),
+    }),
+  } satisfies HybridWrappedPayload);
+}
+
+export async function unwrapBytesFromGrant(
+  wrappedPayload: string,
+  privateKey: CryptoKey,
+): Promise<Bytes> {
+  const parsed = JSON.parse(wrappedPayload) as HybridWrappedPayload;
+  if (!parsed?.wrappedKey || !parsed.blob) {
+    throw new Error("Wrapped payload is invalid.");
+  }
+
+  const contentKey = await getSubtle().unwrapKey(
+    "raw",
+    base64ToBytes(parsed.wrappedKey),
+    privateKey,
+    { name: "RSA-OAEP" },
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"],
+  );
+  const blob = parseAesGcmBlob(parsed.blob);
+  const plaintext = await getSubtle().decrypt(
+    { name: "AES-GCM", iv: base64ToBytes(blob.iv) },
+    contentKey,
+    base64ToBytes(blob.ciphertext),
+  );
+  return arrayBufferToBytes(plaintext);
+}
+
 export async function wrapFekForRecipient(
   fek: CryptoKey,
   recipientPublicKey: CryptoKey | string,

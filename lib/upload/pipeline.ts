@@ -33,6 +33,9 @@ import {
   encryptUploadBlobFramed,
   prepareUploadFile,
 } from "@/lib/upload/cpu";
+import { encryptMediaFilename } from "@/lib/crypto/filename";
+import { grantUploadedMediaToViewer } from "@/lib/access/secondary";
+import { opaqueTelegramFilename } from "@/lib/telegram/opaque-filename";
 import { loadVaultMasterKey } from "@/lib/upload/identity";
 import {
   ENCRYPTION_VERSION_V2,
@@ -145,10 +148,14 @@ async function requireLiveClient(): Promise<GramJsClient> {
   return restored.client;
 }
 
-async function postMediaMetadata(job: UploadJob, telegramUserId: string) {
+async function postMediaMetadata(
+  job: UploadJob,
+  telegramUserId: string,
+  fek: CryptoKey,
+) {
   const body = {
     telegramUserId,
-    filename: job.filename,
+    filename: await encryptMediaFilename(job.filename, fek),
     mimeType: job.mimeType,
     sizeBytes: job.sizeBytes,
     privacyMode: job.privacyMode,
@@ -252,10 +259,11 @@ async function processJob(job: UploadJob) {
       checkpoint: job.checkpoint?.kind === "thumb" ? job.checkpoint : null,
     });
 
+    const thumbFilename = opaqueTelegramFilename();
     const uploaded = await uploadEncryptedBlob(
       client,
       thumbBlob,
-      `${job.filename}.thumb.webp.enc`,
+      thumbFilename,
       job.checkpoint?.kind === "thumb" ? job.checkpoint : null,
       {
         isPaused: () => paused,
@@ -279,7 +287,7 @@ async function processJob(job: UploadJob) {
       vault,
       uploaded.inputFile,
       {
-        filename: `${job.filename}.thumb.webp.enc`,
+        filename: thumbFilename,
         topicId: thumbsTopicId,
       },
     );
@@ -319,12 +327,11 @@ async function processJob(job: UploadJob) {
       tgTopicId: topicId,
     });
 
+    const shardFilename = opaqueTelegramFilename();
     const uploaded = await uploadEncryptedBlob(
       client,
       encryptedBlob,
-      shards.length > 1
-        ? `${job.filename}.part${shard.part}.enc`
-        : `${job.filename}.enc`,
+      shardFilename,
       job.checkpoint?.kind === "shard" && job.checkpoint.shardPart === shard.part
         ? job.checkpoint
         : null,
@@ -360,10 +367,7 @@ async function processJob(job: UploadJob) {
       vault,
       uploaded.inputFile,
       {
-        filename:
-          shards.length > 1
-            ? `${job.filename}.part${shard.part}.enc`
-            : `${job.filename}.enc`,
+        filename: shardFilename,
         topicId,
       },
     );
@@ -383,7 +387,17 @@ async function processJob(job: UploadJob) {
   const mediaItemId = await postMediaMetadata(
     job,
     identityPayload.telegramUserId,
+    fek,
   );
+  try {
+    await grantUploadedMediaToViewer(
+      identityPayload.telegramUserId,
+      mediaItemId,
+      fek,
+    );
+  } catch {
+    // The owner vault can grant again after the viewer enrolls.
+  }
   job = await saveJob(job, {
     status: "done",
     mediaItemId,

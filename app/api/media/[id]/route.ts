@@ -1,10 +1,12 @@
 import { and, eq } from "drizzle-orm";
 
 import { getDb, mediaItems, users, type MediaShard } from "@/db";
+import { canReadVault, requireMasterWrite } from "@/lib/auth/session-server";
 import { MAX_METADATA_JSON_BYTES } from "@/lib/upload/constants";
 
 type PatchBody = {
   telegramUserId?: string;
+  filename?: string;
   privacyMode?: "private" | "public";
   ownerWrappedFek?: string;
   fileIv?: string | null;
@@ -53,6 +55,9 @@ export async function GET(
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
   }
+  if (!(await canReadVault(telegramUserId))) {
+    return Response.json({ error: "You cannot read this vault." }, { status: 403 });
+  }
 
   const item = await loadOwnedItem(id, telegramUserId);
   if (!item) {
@@ -66,6 +71,10 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (tooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }
@@ -93,6 +102,7 @@ export async function PATCH(
   const [updated] = await db
     .update(mediaItems)
     .set({
+      filename: body.filename?.trim() || item.filename,
       privacyMode: body.privacyMode ?? item.privacyMode,
       ownerWrappedFek: body.ownerWrappedFek ?? item.ownerWrappedFek,
       fileIv: body.fileIv === undefined ? item.fileIv : body.fileIv,
@@ -121,6 +131,10 @@ export async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   const { id } = await context.params;
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
   if (!telegramUserId) {

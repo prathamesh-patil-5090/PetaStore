@@ -53,6 +53,8 @@ import {
   ensureServiceWorkerControl,
   rememberMediaMetadata,
 } from "@/lib/media/stream-bridge";
+import { decryptVaultMediaItems, fetchVaultMediaList } from "@/lib/media/filenames";
+import { refreshViewerGrants } from "@/lib/access/viewer";
 import type { GalleryMediaItem, VaultMediaItem } from "@/lib/media/types";
 import {
   holdUploadWakeLock,
@@ -75,6 +77,7 @@ type VaultWorkspaceProps = {
   connected: boolean;
   onLockVault: () => void;
   onConnect: () => void;
+  readOnly?: boolean;
 };
 
 function matchesQuery(item: GalleryMediaItem, query: string) {
@@ -124,6 +127,7 @@ export function VaultWorkspace({
   connected,
   onLockVault,
   onConnect,
+  readOnly = false,
 }: VaultWorkspaceProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -151,6 +155,8 @@ export function VaultWorkspace({
   const [records, setRecords] = useState<VaultMediaItem[]>([]);
   const [previewById, setPreviewById] = useState<Record<string, string>>({});
   const [albums, setAlbums] = useState<Array<{ id: string; title: string; itemCount: number }>>([]);
+  const [openAlbumId, setOpenAlbumId] = useState<string | null>(null);
+  const [albumItemIds, setAlbumItemIds] = useState<string[] | null>(null);
   const [shareLinks, setShareLinks] = useState<Array<{ id: string; albumId: string }>>([]);
   const [activeItem, setActiveItem] = useState<GalleryMediaItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -195,9 +201,12 @@ export function VaultWorkspace({
       if (nav === "large-videos" && !item.isLargeVideo) {
         return false;
       }
+      if (nav === "albums" && albumItemIds && !albumItemIds.includes(item.id)) {
+        return false;
+      }
       return matchesQuery(item, normalized);
     });
-  }, [filter, galleryItems, nav, query]);
+  }, [albumItemIds, filter, galleryItems, nav, query]);
 
   const pageSize = pageSizeForLayout(layout);
   const totalPages = totalPagesFor(visibleItems.length, pageSize);
@@ -398,7 +407,8 @@ export function VaultWorkspace({
 
       if (
         (event.key === "Delete" || event.key === "Backspace") &&
-        state.selectedIds.size > 0
+        state.selectedIds.size > 0 &&
+        !readOnly
       ) {
         event.preventDefault();
         setPendingDeleteIds([...state.selectedIds]);
@@ -407,7 +417,7 @@ export function VaultWorkspace({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [router, searchParams, visibleItems]);
+  }, [readOnly, router, searchParams, visibleItems]);
 
   useEffect(() => subscribeUploadQueue(setQueue), []);
 
@@ -423,11 +433,10 @@ export function VaultWorkspace({
     let cancelled = false;
 
     async function loadVaultMedia() {
-      const response = await fetch(
-        `/api/media?telegramUserId=${encodeURIComponent(telegramUserId ?? "")}`,
-      );
-      const payload = (await response.json()) as { items?: VaultMediaItem[] };
-      const items = payload.items ?? [];
+      if (readOnly) {
+        await refreshViewerGrants().catch(() => undefined);
+      }
+      const items = await fetchVaultMediaList(telegramUserId ?? "");
       for (const item of items) {
         rememberMediaMetadata(item);
       }
@@ -463,13 +472,21 @@ export function VaultWorkspace({
         void loadVaultMedia();
       }
     });
+    const refreshTimer = readOnly
+      ? window.setInterval(() => {
+          void loadVaultMedia();
+        }, 15000)
+      : null;
 
     return () => {
       cancelled = true;
       reloadMediaRef.current = null;
       unsubscribe();
+      if (refreshTimer !== null) {
+        window.clearInterval(refreshTimer);
+      }
     };
-  }, [connected, telegramUserId]);
+  }, [connected, readOnly, telegramUserId]);
 
   useEffect(() => {
     if (!connected || !telegramUserId || records.length === 0) {
@@ -576,7 +593,7 @@ export function VaultWorkspace({
   }
 
   function requestDelete(ids: string[]) {
-    if (ids.length === 0) {
+    if (readOnly || ids.length === 0) {
       return;
     }
     setPendingDeleteIds(ids);
@@ -748,6 +765,7 @@ export function VaultWorkspace({
         fingerprint={fingerprint}
         mobileOpen={mobileNavOpen}
         onMobileOpenChange={setMobileNavOpen}
+        viewer={readOnly}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -828,7 +846,7 @@ export function VaultWorkspace({
                 }
               }}
             />
-            {connected ? (
+            {connected && !readOnly ? (
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -838,7 +856,7 @@ export function VaultWorkspace({
                 <span className="font-label text-label-lg">Upload</span>
               </button>
             ) : null}
-            {connected ? null : (
+            {connected || readOnly ? null : (
               <button
                 type="button"
                 onClick={onConnect}
@@ -876,12 +894,30 @@ export function VaultWorkspace({
             </div>
           ) : null}
 
-          {nav === "all-media" || nav === "large-videos" ? (
+          {nav === "all-media" || nav === "large-videos" || (nav === "albums" && openAlbumId) ? (
             <section className="flex min-h-0 flex-1 flex-col gap-lg">
               <div className="flex flex-wrap items-center justify-between gap-md">
-                <h1 className="font-headline text-headline-md text-text-primary">
-                  {nav === "large-videos" ? "Large Videos (>2GB)" : "All Media"}
-                </h1>
+                <div className="flex items-center gap-md">
+                  {nav === "albums" && openAlbumId ? (
+                    <button
+                      type="button"
+                      className="font-label text-label-md text-text-muted hover:text-text-primary"
+                      onClick={() => {
+                        setOpenAlbumId(null);
+                        setAlbumItemIds(null);
+                      }}
+                    >
+                      Back to albums
+                    </button>
+                  ) : null}
+                  <h1 className="font-headline text-headline-md text-text-primary">
+                    {nav === "large-videos"
+                      ? "Large Videos (>2GB)"
+                      : nav === "albums"
+                        ? albums.find((album) => album.id === openAlbumId)?.title ?? "Album"
+                        : "All Media"}
+                  </h1>
+                </div>
                 <div className="flex items-center gap-md">
                   <span className="font-mono text-mono-sm text-text-muted tabular-nums">
                     {visibleItems.length} items · {nav === "large-videos" ? "sharded" : "AES-256-GCM"}
@@ -904,6 +940,7 @@ export function VaultWorkspace({
                     onDesktopSelect={handleDesktopSelect}
                     onTouchHold={handleTouchHold}
                     onTouchTap={handleTouchTap}
+                    readOnly={readOnly}
                   />
                   <GalleryPager
                     page={currentPage}
@@ -915,9 +952,11 @@ export function VaultWorkspace({
                 </>
               ) : (
                 <div className="rounded-card border border-border-subtle bg-surface-elevated p-xl text-body-md text-text-muted">
-                  {query.trim() || filter !== "all" || nav === "large-videos"
+                  {query.trim() || filter !== "all" || nav === "large-videos" || nav === "albums"
                     ? "No media matches this filter."
-                    : "No media in this vault yet. Upload photos or videos to get started."}
+                    : readOnly
+                      ? "No media in this vault yet."
+                      : "No media in this vault yet. Upload photos or videos to get started."}
                 </div>
               )}
             </section>
@@ -931,8 +970,27 @@ export function VaultWorkspace({
               ) : (
                 <ul className="mt-lg grid gap-sm">
                   {visibleAlbums.map((album) => (
-                    <li key={album.id} className="font-label text-label-lg text-text-primary">
-                      {album.title} · {album.itemCount} items
+                    <li key={album.id}>
+                      <button
+                        type="button"
+                        className="font-label text-label-lg text-text-primary underline-offset-2 hover:underline"
+                        onClick={() => {
+                          if (!telegramUserId) {
+                            return;
+                          }
+                          setOpenAlbumId(album.id);
+                          void fetch(
+                            `/api/albums/${album.id}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
+                          )
+                            .then((res) => res.json())
+                            .then(async (payload: { items?: VaultMediaItem[] }) => {
+                              const items = await decryptVaultMediaItems(payload.items ?? []);
+                              setAlbumItemIds(items.map((item) => item.id));
+                            });
+                        }}
+                      >
+                        {album.title} · {album.itemCount} items
+                      </button>
                     </li>
                   ))}
                 </ul>
@@ -956,6 +1014,7 @@ export function VaultWorkspace({
                   ))}
                 </ul>
               )}
+              {readOnly ? null : (
               <Link
                 href="/settings/access"
                 className="mt-lg inline-flex items-center gap-sm rounded-button bg-primary px-lg py-sm font-label text-label-lg text-on-primary hover:opacity-90"
@@ -963,12 +1022,14 @@ export function VaultWorkspace({
                 <MaterialIcon name="key" size={18} />
                 Manage access and share links
               </Link>
+              )}
             </section>
           ) : null}
         </main>
       </div>
 
-      <UploadDrawer queue={queue} />
+      {readOnly ? null : <UploadDrawer queue={queue} />}
+      {readOnly ? null : (
       <GallerySelectionBar
         selectedCount={selectedIds.size}
         totalCount={visibleItems.length}
@@ -984,6 +1045,7 @@ export function VaultWorkspace({
         onDelete={() => requestDelete([...selectedIds])}
         onClear={clearSelection}
       />
+      )}
       <MediaLightbox
         item={lightboxItem}
         telegramUserId={telegramUserId}
@@ -991,6 +1053,7 @@ export function VaultWorkspace({
         onClose={() => setActiveItem(null)}
         onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
         onDelete={(item) => requestDelete([item.id])}
+        readOnly={readOnly}
       />
       {pendingDeleteIds ? (
         <DeleteConfirmDialog

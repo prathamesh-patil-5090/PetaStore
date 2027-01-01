@@ -17,6 +17,8 @@ import {
   uploadEncryptedBlob,
 } from "@/lib/telegram/upload";
 import { encryptUploadBlobFramed } from "@/lib/upload/cpu";
+import { opaqueTelegramFilename } from "@/lib/telegram/opaque-filename";
+import { decryptVaultMediaItem, fetchVaultMediaItem } from "@/lib/media/filenames";
 import { SHARD_SIZE_BYTES } from "@/lib/upload/constants";
 import type { MediaShard } from "@/db/schema";
 
@@ -46,7 +48,7 @@ async function patchMedia(
   if (!response.ok || !payload.item) {
     throw new Error(payload.error ?? "Could not update media metadata.");
   }
-  return payload.item;
+  return decryptVaultMediaItem(payload.item);
 }
 
 async function uploadFramedPrivateVideo(
@@ -77,10 +79,7 @@ async function uploadFramedPrivateVideo(
         slice,
         FRAME_PLAINTEXT_BYTES,
       );
-      const filename =
-        plaintext.size > SHARD_SIZE_BYTES
-          ? `${item.filename}.part${part}.enc`
-          : `${item.filename}.enc`;
+      const filename = opaqueTelegramFilename();
       const uploaded = await uploadEncryptedBlob(
         client,
         encryptedBlob,
@@ -150,14 +149,9 @@ export async function reframeLegacyPrivateVideo(
       throw new Error("Vault is locked.");
     }
 
-    const latestResponse = await fetch(
-      `/api/media/${item.id}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
-    );
-    const latestPayload = (await latestResponse.json()) as {
-      item?: VaultMediaItem;
-    };
-    if ((latestPayload.item?.encryptionVersion ?? 1) >= ENCRYPTION_VERSION_V2) {
-      return latestPayload.item ?? null;
+    const latestItem = await fetchVaultMediaItem(item.id, telegramUserId);
+    if ((latestItem.encryptionVersion ?? 1) >= ENCRYPTION_VERSION_V2) {
+      return latestItem;
     }
 
     const uploaded = await uploadFramedPrivateVideo(item, plaintext);

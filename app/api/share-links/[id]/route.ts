@@ -1,11 +1,16 @@
 import { and, eq } from "drizzle-orm";
 
 import { getDb, shareLinks, users } from "@/db";
+import { requireMasterWrite } from "@/lib/auth/session-server";
 
 export async function DELETE(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   const { id } = await context.params;
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
   if (!telegramUserId) {

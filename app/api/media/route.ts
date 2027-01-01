@@ -1,6 +1,7 @@
 import { desc, eq } from "drizzle-orm";
 
 import { getDb, mediaItems, users, type MediaExifRecord, type MediaShard } from "@/db";
+import { canReadVault, requireMasterWrite } from "@/lib/auth/session-server";
 import { MAX_METADATA_JSON_BYTES } from "@/lib/upload/constants";
 
 type MediaBody = {
@@ -46,6 +47,9 @@ export async function GET(request: Request) {
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
   }
+  if (!(await canReadVault(telegramUserId))) {
+    return Response.json({ error: "You cannot read this vault." }, { status: 403 });
+  }
 
   const db = getDb();
   const [owner] = await db
@@ -85,6 +89,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (tooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }

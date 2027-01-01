@@ -1,6 +1,7 @@
 "use client";
 
 import { readMediaRange } from "@/lib/media/decrypt";
+import { fetchVaultMediaItem } from "@/lib/media/filenames";
 import type { VaultMediaItem } from "@/lib/media/types";
 
 const metadataCache = new Map<string, VaultMediaItem>();
@@ -10,15 +11,9 @@ async function loadMedia(mediaId: string, telegramUserId: string) {
   if (cached?.shards?.length && cached.ownerWrappedFek && cached.sizeBytes) {
     return cached;
   }
-  const response = await fetch(
-    `/api/media/${mediaId}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
-  );
-  const payload = (await response.json()) as { item?: VaultMediaItem; error?: string };
-  if (!response.ok || !payload.item) {
-    throw new Error(payload.error ?? "Media metadata is unavailable.");
-  }
-  metadataCache.set(mediaId, payload.item);
-  return payload.item;
+  const item = await fetchVaultMediaItem(mediaId, telegramUserId);
+  metadataCache.set(mediaId, item);
+  return item;
 }
 
 export function rememberMediaMetadata(item: VaultMediaItem) {

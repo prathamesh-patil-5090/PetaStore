@@ -7,6 +7,7 @@ import {
   users,
   type WrappedSharePayload,
 } from "@/db";
+import { canReadVault, requireMasterWrite } from "@/lib/auth/session-server";
 import { jsonPayloadTooLarge, requireJson } from "@/lib/json-guard";
 
 type ShareBody = {
@@ -20,6 +21,9 @@ type ShareBody = {
 
 export async function GET(request: Request) {
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
+  if (telegramUserId && !(await canReadVault(telegramUserId))) {
+    return Response.json({ error: "You cannot read this vault." }, { status: 403 });
+  }
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
   }
@@ -52,6 +56,10 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (jsonPayloadTooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }

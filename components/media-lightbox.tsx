@@ -17,13 +17,14 @@ import {
 import { formatPlaybackError } from "@/lib/media/playback-error";
 import { reframeLegacyPrivateVideo } from "@/lib/media/reframe";
 import { ensureServiceWorkerControl } from "@/lib/media/stream-bridge";
+import { fetchVaultMediaItem } from "@/lib/media/filenames";
 import { rebuildTelegramClient } from "@/lib/telegram/client";
 import { formatBytes } from "@/lib/upload/format";
 import {
   DOWNLOAD_WORKERS,
   V1_DOWNLOAD_WORKERS,
 } from "@/lib/upload/constants";
-import type { GalleryMediaItem, VaultMediaItem } from "@/lib/media/types";
+import type { GalleryMediaItem } from "@/lib/media/types";
 
 type MediaLightboxProps = {
   item: GalleryMediaItem | null;
@@ -32,6 +33,7 @@ type MediaLightboxProps = {
   onClose: () => void;
   onTogglePrivacy: (item: GalleryMediaItem) => void;
   onDelete: (item: GalleryMediaItem) => void;
+  readOnly?: boolean;
 };
 
 function MediaLightboxInner({
@@ -41,6 +43,7 @@ function MediaLightboxInner({
   onClose,
   onTogglePrivacy,
   onDelete,
+  readOnly = false,
 }: MediaLightboxProps & { item: GalleryMediaItem }) {
   const initialWorkers =
     (item.encryptionVersion ?? 1) >= 2 ? DOWNLOAD_WORKERS : V1_DOWNLOAD_WORKERS;
@@ -98,16 +101,8 @@ function MediaLightboxInner({
           throw new Error("Unlock the vault to play this video.");
         }
 
-        const response = await fetch(
-          `/api/media/${item.id}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
-        );
-        const payload = (await response.json()) as {
-          item?: VaultMediaItem;
-          error?: string;
-        };
-        if (!response.ok || !payload.item) {
-          throw new Error(payload.error ?? "Could not load video metadata.");
-        }
+        const loaded = await fetchVaultMediaItem(item.id, telegramUserId);
+        const payload = { item: loaded };
 
         const encryptionVersion =
           payload.item.encryptionVersion ?? item.encryptionVersion ?? 1;
@@ -283,6 +278,7 @@ function MediaLightboxInner({
             className="max-h-[70vh] w-full rounded-card object-contain"
           />
         )}
+        {readOnly ? null : (
         <div className="flex flex-wrap items-center gap-sm">
           <button
             type="button"
@@ -305,6 +301,7 @@ function MediaLightboxInner({
             Delete media
           </button>
         </div>
+        )}
       </div>
     </div>
   );

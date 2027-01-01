@@ -1,17 +1,43 @@
 import { eq } from "drizzle-orm";
 
 import { getDb, secondaryAccounts, users } from "@/db";
+import { requireMasterWrite } from "@/lib/auth/session-server";
+import { isMasterEmail, normalizeMasterEmail } from "@/lib/auth/constants";
 import { jsonPayloadTooLarge, requireJson } from "@/lib/json-guard";
 
 type SecondaryBody = {
   telegramUserId?: string;
-  secondaryTelegramUserId?: string;
+  viewerEmail?: string;
   displayName?: string;
   publicKey?: string;
-  encryptedPrivateKey?: string;
+  wrappedSession?: string | null;
 };
 
+function accountPayload(account: {
+  id: string;
+  userId: string;
+  telegramUserId: string | null;
+  viewerEmail: string | null;
+  displayName: string | null;
+  publicKey: string;
+  wrappedSession: string | null;
+  status: "active" | "revoked";
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    ...account,
+    enrolled: Boolean(account.publicKey && account.publicKey !== "pending"),
+    granted: Boolean(account.wrappedSession),
+  };
+}
+
 export async function GET(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
+
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
@@ -33,8 +59,10 @@ export async function GET(request: Request) {
       id: secondaryAccounts.id,
       userId: secondaryAccounts.userId,
       telegramUserId: secondaryAccounts.telegramUserId,
+      viewerEmail: secondaryAccounts.viewerEmail,
       displayName: secondaryAccounts.displayName,
       publicKey: secondaryAccounts.publicKey,
+      wrappedSession: secondaryAccounts.wrappedSession,
       status: secondaryAccounts.status,
       createdAt: secondaryAccounts.createdAt,
       updatedAt: secondaryAccounts.updatedAt,
@@ -43,10 +71,16 @@ export async function GET(request: Request) {
     .where(eq(secondaryAccounts.ownerId, owner.id))
     .limit(1);
 
-  return Response.json({ account: account ?? null });
+  return Response.json({
+    account: account ? accountPayload(account) : null,
+  });
 }
 
 export async function POST(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
   if (jsonPayloadTooLarge(request)) {
     return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
   }
@@ -58,21 +92,18 @@ export async function POST(request: Request) {
   }
 
   const body = (await request.json()) as SecondaryBody;
-  if (
-    !body.telegramUserId ||
-    !body.secondaryTelegramUserId ||
-    !body.publicKey ||
-    !body.encryptedPrivateKey
-  ) {
+  const viewerEmail = body.viewerEmail
+    ? normalizeMasterEmail(body.viewerEmail)
+    : "";
+  if (!body.telegramUserId || !viewerEmail) {
     return Response.json(
-      { error: "Secondary account identity fields are required." },
+      { error: "telegramUserId and viewerEmail are required." },
       { status: 400 },
     );
   }
-
-  if (body.telegramUserId === body.secondaryTelegramUserId) {
+  if (isMasterEmail(viewerEmail)) {
     return Response.json(
-      { error: "The secondary account must be a different Telegram user." },
+      { error: "The viewer must be a different Gmail account." },
       { status: 400 },
     );
   }
@@ -88,34 +119,33 @@ export async function POST(request: Request) {
     return Response.json({ error: "Unknown vault user." }, { status: 404 });
   }
 
-  const [existingUser] = await db
+  const [existingEmailUser] = await db
     .select({ id: users.id })
     .from(users)
-    .where(eq(users.telegramUserId, body.secondaryTelegramUserId))
+    .where(eq(users.email, viewerEmail))
     .limit(1);
 
-  let secondaryUserId = existingUser?.id;
-  if (existingUser) {
+  let viewerUserId = existingEmailUser?.id;
+  if (existingEmailUser) {
     await db
       .update(users)
       .set({
-        publicKey: body.publicKey,
-        encryptedPrivateKey: body.encryptedPrivateKey,
+        publicKey: body.publicKey?.trim() || "pending",
         updatedAt: new Date(),
       })
-      .where(eq(users.id, existingUser.id));
+      .where(eq(users.id, existingEmailUser.id));
   } else {
     const [createdUser] = await db
       .insert(users)
       .values({
-        telegramUserId: body.secondaryTelegramUserId,
-        encryptedMasterKey: "secondary-account",
-        salt: "secondary-account",
-        publicKey: body.publicKey,
-        encryptedPrivateKey: body.encryptedPrivateKey,
+        email: viewerEmail,
+        encryptedMasterKey: "gmail-viewer",
+        salt: "gmail-viewer",
+        publicKey: body.publicKey?.trim() || "pending",
+        encryptedPrivateKey: "gmail-viewer",
       })
       .returning({ id: users.id });
-    secondaryUserId = createdUser.id;
+    viewerUserId = createdUser.id;
   }
 
   const [existingAccount] = await db
@@ -124,38 +154,113 @@ export async function POST(request: Request) {
     .where(eq(secondaryAccounts.ownerId, owner.id))
     .limit(1);
 
+  const displayName = body.displayName?.trim() || viewerEmail;
   if (existingAccount) {
     const [updated] = await db
       .update(secondaryAccounts)
       .set({
-        userId: secondaryUserId!,
-        telegramUserId: body.secondaryTelegramUserId,
-        displayName: body.displayName ?? null,
-        publicKey: body.publicKey,
+        userId: viewerUserId!,
+        telegramUserId: null,
+        viewerEmail,
+        displayName,
+        publicKey: body.publicKey?.trim() || "pending",
+        wrappedSession: null,
         status: "active",
         updatedAt: new Date(),
       })
       .where(eq(secondaryAccounts.id, existingAccount.id))
       .returning();
-    return Response.json({ account: updated });
+    return Response.json({ account: updated ? accountPayload(updated) : null });
   }
 
   const [created] = await db
     .insert(secondaryAccounts)
     .values({
       ownerId: owner.id,
-      userId: secondaryUserId!,
-      telegramUserId: body.secondaryTelegramUserId,
-      displayName: body.displayName ?? null,
-      publicKey: body.publicKey,
+      userId: viewerUserId!,
+      telegramUserId: null,
+      viewerEmail,
+      displayName,
+      publicKey: body.publicKey?.trim() || "pending",
       status: "active",
     })
     .returning();
 
-  return Response.json({ account: created });
+  return Response.json({ account: created ? accountPayload(created) : null });
+}
+
+export async function PUT(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
+  if (jsonPayloadTooLarge(request)) {
+    return Response.json({ error: "JSON payload exceeds 50 KB." }, { status: 413 });
+  }
+  if (!requireJson(request)) {
+    return Response.json(
+      { error: "Secondary accounts accept metadata JSON only." },
+      { status: 415 },
+    );
+  }
+
+  const body = (await request.json()) as SecondaryBody;
+  if (!body.telegramUserId || !body.wrappedSession) {
+    return Response.json(
+      { error: "telegramUserId and wrappedSession are required." },
+      { status: 400 },
+    );
+  }
+
+  const db = getDb();
+  const [owner] = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.telegramUserId, body.telegramUserId))
+    .limit(1);
+
+  if (!owner) {
+    return Response.json({ error: "Unknown vault user." }, { status: 404 });
+  }
+
+  const [account] = await db
+    .select({
+      id: secondaryAccounts.id,
+      publicKey: secondaryAccounts.publicKey,
+      status: secondaryAccounts.status,
+    })
+    .from(secondaryAccounts)
+    .where(eq(secondaryAccounts.ownerId, owner.id))
+    .limit(1);
+
+  if (!account || account.status !== "active") {
+    return Response.json({ error: "No active viewer is linked." }, { status: 404 });
+  }
+  if (!account.publicKey || account.publicKey === "pending") {
+    return Response.json(
+      { error: "The viewer must sign in with Gmail once before access can be granted." },
+      { status: 409 },
+    );
+  }
+
+  const [updated] = await db
+    .update(secondaryAccounts)
+    .set({
+      wrappedSession: body.wrappedSession,
+      updatedAt: new Date(),
+    })
+    .where(eq(secondaryAccounts.id, account.id))
+    .returning();
+
+  return Response.json({ account: updated ? accountPayload(updated) : null });
 }
 
 export async function DELETE(request: Request) {
+  const denied = await requireMasterWrite();
+  if (denied) {
+    return denied;
+  }
+
   const telegramUserId = new URL(request.url).searchParams.get("telegramUserId");
   if (!telegramUserId) {
     return Response.json({ error: "telegramUserId is required." }, { status: 400 });
@@ -174,14 +279,15 @@ export async function DELETE(request: Request) {
 
   const [updated] = await db
     .update(secondaryAccounts)
-    .set({ status: "revoked", updatedAt: new Date() })
+    .set({
+      status: "revoked",
+      wrappedSession: null,
+      updatedAt: new Date(),
+    })
     .where(eq(secondaryAccounts.ownerId, owner.id))
-    .returning({
-      id: secondaryAccounts.id,
-      userId: secondaryAccounts.userId,
-      telegramUserId: secondaryAccounts.telegramUserId,
-      status: secondaryAccounts.status,
-    });
+    .returning();
 
-  return Response.json({ account: updated ?? null });
+  return Response.json({
+    account: updated ? accountPayload(updated) : null,
+  });
 }

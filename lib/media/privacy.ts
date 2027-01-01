@@ -16,19 +16,14 @@ import { decryptShard, unwrapMediaFek } from "@/lib/media/decrypt";
 import type { VaultMediaItem } from "@/lib/media/types";
 import { loadVaultMasterKey } from "@/lib/upload/identity";
 import { SHARD_SIZE_BYTES, UPLOAD_WORKERS } from "@/lib/upload/constants";
+import { opaqueTelegramFilename } from "@/lib/telegram/opaque-filename";
+import { decryptVaultMediaItem, fetchVaultMediaItem } from "@/lib/media/filenames";
 import { withFloodWaitRetry } from "@/lib/telegram/flood";
 import { loadGramJs } from "@/lib/telegram/gramjs";
 import type { MediaShard } from "@/db/schema";
 
 async function fetchMediaDetail(mediaId: string, telegramUserId: string) {
-  const response = await fetch(
-    `/api/media/${mediaId}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
-  );
-  const payload = (await response.json()) as { item?: VaultMediaItem; error?: string };
-  if (!response.ok || !payload.item) {
-    throw new Error(payload.error ?? "Could not load media metadata.");
-  }
-  return payload.item;
+  return fetchVaultMediaItem(mediaId, telegramUserId);
 }
 
 async function patchMedia(
@@ -45,7 +40,7 @@ async function patchMedia(
   if (!response.ok || !payload.item) {
     throw new Error(payload.error ?? "Could not update media metadata.");
   }
-  return payload.item;
+  return decryptVaultMediaItem(payload.item);
 }
 
 async function assemblePlaintext(item: VaultMediaItem) {
@@ -124,9 +119,7 @@ async function encryptAndUploadPrivate(
     const uploaded = await uploadEncryptedBlob(
       client,
       encryptedBlob,
-      plaintext.size > SHARD_SIZE_BYTES
-        ? `${item.filename}.part${part}.enc`
-        : `${item.filename}.enc`,
+      opaqueTelegramFilename(),
       null,
       {
         isPaused: () => false,
@@ -138,10 +131,7 @@ async function encryptAndUploadPrivate(
       vault,
       uploaded.inputFile,
       {
-        filename:
-          plaintext.size > SHARD_SIZE_BYTES
-            ? `${item.filename}.part${part}.enc`
-            : `${item.filename}.enc`,
+        filename: opaqueTelegramFilename(),
         topicId,
       },
     );

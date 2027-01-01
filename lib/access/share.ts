@@ -27,10 +27,36 @@ import { uploadEncryptedBlob } from "@/lib/telegram/upload";
 import { toCryptoBytes } from "@/lib/crypto/encoding";
 import type { VaultMediaItem } from "@/lib/media/types";
 import { loadVaultMasterKey } from "@/lib/upload/identity";
+import { opaqueTelegramFilename } from "@/lib/telegram/opaque-filename";
+import { decryptVaultMediaItem, decryptVaultMediaItems } from "@/lib/media/filenames";
 
 type AlbumMediaItem = VaultMediaItem & {
   privacyMode: "private" | "public";
 };
+
+async function withShareTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  message: string,
+) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = globalThis.setTimeout(() => reject(new Error(message)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      globalThis.clearTimeout(timer);
+    }
+  }
+}
+
+function timeoutForBytes(sizeBytes: number) {
+  return Math.max(45_000, Math.ceil(sizeBytes / 20_000) * 1000);
+}
 
 async function uploadPublicCiphertext(bytes: Uint8Array, filename: string) {
   const client = getActiveClient();
@@ -61,6 +87,7 @@ async function uploadPublicCiphertext(bytes: Uint8Array, filename: string) {
 async function copyShareItem(
   item: AlbumMediaItem,
   fek: CryptoKey,
+  onProgress?: (label: string) => void,
 ): Promise<WrappedSharePayload> {
   const client = getActiveClient();
   const vault = await getStoredVault();
@@ -71,8 +98,13 @@ async function copyShareItem(
   const shards: MediaShard[] = [];
   for (const shard of item.shards) {
     let ciphertext: Uint8Array;
+    onProgress?.(`Copying ${item.filename} part ${shard.part + 1}…`);
     if (item.privacyMode === "private") {
-      ciphertext = await downloadVaultMessage(client, vault, shard.tgMessageId);
+      ciphertext = await withShareTimeout(
+        downloadVaultMessage(client, vault, shard.tgMessageId),
+        timeoutForBytes(shard.size || item.sizeBytes),
+        `Timed out downloading ${item.filename} for sharing.`,
+      );
     } else {
       const plaintext = await downloadPublicMessage(
         client,
@@ -91,9 +123,14 @@ async function copyShareItem(
       shard.iv = "framed";
     }
 
-    const tgMessageId = await uploadPublicCiphertext(
-      ciphertext,
-      `${item.filename}.share.part${shard.part}.enc`,
+    onProgress?.(`Publishing ${item.filename} part ${shard.part + 1}…`);
+    const tgMessageId = await withShareTimeout(
+      uploadPublicCiphertext(
+        ciphertext,
+        opaqueTelegramFilename(),
+      ),
+      timeoutForBytes(ciphertext.byteLength),
+      `Timed out uploading ${item.filename} to the share channel.`,
     );
     shards.push({
       part: shard.part,
@@ -107,7 +144,11 @@ async function copyShareItem(
   if (item.thumbMsgId && item.thumbIv) {
     let thumbCipher: Uint8Array;
     if (item.privacyMode === "private") {
-      thumbCipher = await downloadVaultMessage(client, vault, item.thumbMsgId);
+      thumbCipher = await withShareTimeout(
+        downloadVaultMessage(client, vault, item.thumbMsgId),
+        timeoutForBytes(64 * 1024),
+        `Timed out downloading the thumbnail for ${item.filename}.`,
+      );
     } else if (shards[0]) {
       const first = await downloadPublicMessage(client, vault, item.tgMessageId ?? item.shards[0].tgMessageId);
       const encrypted = await encryptBlob(
@@ -122,7 +163,7 @@ async function copyShareItem(
     if (thumbCipher.byteLength > 0) {
       thumbMsgId = await uploadPublicCiphertext(
         thumbCipher,
-        `${item.filename}.share.thumb.enc`,
+        opaqueTelegramFilename(),
       );
     }
   }
@@ -148,6 +189,7 @@ async function copyShareItem(
 export async function createAlbumShareLink(options: {
   telegramUserId: string;
   albumId: string;
+  onProgress?: (label: string) => void;
 }) {
   const client = getActiveClient();
   const vault = await getStoredVault();
@@ -165,20 +207,30 @@ export async function createAlbumShareLink(options: {
   if (!albumResponse.ok || !albumPayload.items?.length) {
     throw new Error(albumPayload.error ?? "Album has no media to share.");
   }
+  albumPayload.items = await decryptVaultMediaItems(albumPayload.items);
 
   const masterKey = await loadVaultMasterKey();
   const shareKey = await generateShareKey();
   const encodedKey = await exportShareKey(shareKey);
   const wrappedFeks: WrappedSharePayload[] = [];
 
-  for (const item of albumPayload.items) {
+  for (const [index, item] of albumPayload.items.entries()) {
+    options.onProgress?.(
+      `Preparing share copy ${index + 1} of ${albumPayload.items.length}…`,
+    );
     const fek = await unwrapFekWithMasterKey(item.ownerWrappedFek, masterKey);
-    const copied = await copyShareItem(item, fek);
+    const decryptedItem = await decryptVaultMediaItem(item);
+    const copied = await copyShareItem(decryptedItem, fek, options.onProgress);
     copied.wrappedFek = await wrapFekWithShareKey(fek, shareKey);
     wrappedFeks.push(copied);
   }
 
-  const publicInviteLink = await exportPublicChannelInvite(client, vault);
+  options.onProgress?.("Creating the public share invite…");
+  const publicInviteLink = await withShareTimeout(
+    exportPublicChannelInvite(client, vault),
+    45_000,
+    "Timed out creating the public channel invite.",
+  );
   const response = await fetch("/api/share-links", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
