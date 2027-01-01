@@ -3,12 +3,15 @@ import { eq } from "drizzle-orm";
 import { getDb, users } from "@/db";
 import { MAX_METADATA_JSON_BYTES } from "@/lib/upload/constants";
 
+const KEY_WRAP_PASSPHRASE = 2;
+
 type UserBody = {
   telegramUserId?: string;
   encryptedMasterKey?: string;
   salt?: string;
   publicKey?: string;
   encryptedPrivateKey?: string;
+  keyWrapVersion?: number;
 };
 
 function tooLarge(request: Request) {
@@ -27,8 +30,11 @@ export async function GET(request: Request) {
     .select({
       id: users.id,
       telegramUserId: users.telegramUserId,
+      encryptedMasterKey: users.encryptedMasterKey,
       publicKey: users.publicKey,
+      encryptedPrivateKey: users.encryptedPrivateKey,
       salt: users.salt,
+      keyWrapVersion: users.keyWrapVersion,
     })
     .from(users)
     .where(eq(users.telegramUserId, telegramUserId))
@@ -60,37 +66,69 @@ export async function POST(request: Request) {
     );
   }
 
+  if (body.keyWrapVersion !== KEY_WRAP_PASSPHRASE) {
+    return Response.json(
+      { error: "Vault identity must be wrapped with the vault passphrase." },
+      { status: 400 },
+    );
+  }
+
   const db = getDb();
   const [existing] = await db
-    .select({ id: users.id })
+    .select({
+      id: users.id,
+      publicKey: users.publicKey,
+      keyWrapVersion: users.keyWrapVersion,
+    })
     .from(users)
     .where(eq(users.telegramUserId, body.telegramUserId))
     .limit(1);
 
   if (existing) {
+    if (existing.publicKey !== body.publicKey) {
+      return Response.json(
+        {
+          error:
+            "This vault already has a master key. Unlock it with the vault passphrase.",
+        },
+        { status: 409 },
+      );
+    }
+
     await db
       .update(users)
       .set({
         encryptedMasterKey: body.encryptedMasterKey,
         salt: body.salt,
-        publicKey: body.publicKey,
         encryptedPrivateKey: body.encryptedPrivateKey,
+        keyWrapVersion: KEY_WRAP_PASSPHRASE,
         updatedAt: new Date(),
       })
       .where(eq(users.id, existing.id));
     return Response.json({ id: existing.id });
   }
 
-  const [created] = await db
-    .insert(users)
-    .values({
-      telegramUserId: body.telegramUserId,
-      encryptedMasterKey: body.encryptedMasterKey,
-      salt: body.salt,
-      publicKey: body.publicKey,
-      encryptedPrivateKey: body.encryptedPrivateKey,
-    })
-    .returning({ id: users.id });
+  try {
+    const [created] = await db
+      .insert(users)
+      .values({
+        telegramUserId: body.telegramUserId,
+        encryptedMasterKey: body.encryptedMasterKey,
+        salt: body.salt,
+        publicKey: body.publicKey,
+        encryptedPrivateKey: body.encryptedPrivateKey,
+        keyWrapVersion: KEY_WRAP_PASSPHRASE,
+      })
+      .returning({ id: users.id });
 
-  return Response.json({ id: created.id });
+    return Response.json({ id: created.id });
+  } catch {
+    return Response.json(
+      {
+        error:
+          "This vault already has a master key. Unlock it with the vault passphrase.",
+      },
+      { status: 409 },
+    );
+  }
 }

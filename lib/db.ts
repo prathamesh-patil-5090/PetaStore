@@ -189,6 +189,11 @@ export async function setVaultMasterKey(key: CryptoKey) {
   await db.put("keys", key, "vault-master");
 }
 
+export async function clearVaultMasterKey() {
+  const db = await getDb();
+  await db.delete("keys", "vault-master");
+}
+
 export async function getStoredCredentials() {
   const db = await getDb();
   return db.get("session", "telegram");
@@ -227,6 +232,11 @@ export async function getStoredIdentity() {
 export async function setStoredIdentity(value: StoredVaultIdentity) {
   const db = await getDb();
   await db.put("identity", value, "primary");
+}
+
+export async function clearStoredIdentity() {
+  const db = await getDb();
+  await db.delete("identity", "primary");
 }
 
 export async function getUploadJob(id: string) {

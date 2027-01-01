@@ -67,6 +67,7 @@ export type StoredVaultIdentity = {
   salt: string;
   publicKey: string;
   encryptedPrivateKey: string;
+  keyWrapVersion: number;
   updatedAt: number;
 };
 

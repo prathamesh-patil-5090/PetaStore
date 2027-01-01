@@ -116,13 +116,20 @@ export async function POST(request: Request) {
 
   const db = getDb();
   const [owner] = await db
-    .select({ id: users.id })
+    .select({ id: users.id, keyWrapVersion: users.keyWrapVersion })
     .from(users)
     .where(eq(users.telegramUserId, body.telegramUserId))
     .limit(1);
 
   if (!owner) {
     return Response.json({ error: "Unknown vault user." }, { status: 404 });
+  }
+
+  if (owner.keyWrapVersion < 2) {
+    return Response.json(
+      { error: "Set the vault passphrase before uploading media." },
+      { status: 409 },
+    );
   }
 
   const [created] = await db

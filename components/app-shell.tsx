@@ -4,6 +4,10 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { TelegramLoginModal } from "@/components/telegram-login-modal";
+import {
+  VaultPassphraseModal,
+  type VaultPassphraseMode,
+} from "@/components/vault-passphrase-modal";
 import { VaultWorkspace } from "@/components/vault-workspace";
 import {
   loadTelegramFormDefaults,
@@ -26,7 +30,12 @@ import {
   watchUploadLifecycle,
 } from "@/lib/upload/background";
 import { startUploadWorker } from "@/lib/upload/controller";
-import { ensureVaultIdentity } from "@/lib/upload/identity";
+import {
+  completeVaultPassphraseSetup,
+  ensureVaultIdentity,
+  unlockVaultWithPassphrase,
+  type VaultIdentityReady,
+} from "@/lib/upload/identity";
 import { clearMediaCaches } from "@/lib/media/decrypt";
 import { forgetMediaMetadata, registerStreamBridge } from "@/lib/media/stream-bridge";
 
@@ -47,18 +56,28 @@ export function AppShell() {
   const [savedApiId, setSavedApiId] = useState("");
   const [savedApiHash, setSavedApiHash] = useState("");
   const [savedPhone, setSavedPhone] = useState("");
+  const [pendingClient, setPendingClient] = useState<GramJsClient | null>(null);
+  const [pendingCredentials, setPendingCredentials] =
+    useState<TelegramCredentials | null>(null);
+  const [pendingVault, setPendingVault] = useState<StoredVault | null>(null);
+  const [passphraseMode, setPassphraseMode] =
+    useState<VaultPassphraseMode | null>(null);
+  const [passphraseBusy, setPassphraseBusy] = useState(false);
+  const [passphraseError, setPassphraseError] = useState<string | null>(null);
 
-  async function bootstrapVault(
-    client: GramJsClient,
+  async function finishVaultReady(
+    record: StoredVault,
     credentials: TelegramCredentials,
+    identity: VaultIdentityReady["identity"],
   ) {
-    setBusyLabel("Preparing PetaStore Vault and Public channel…");
-    const record = await ensurePetaStoreVault(client);
-    setBusyLabel("Preparing zero-knowledge vault keys…");
-    const { identity } = await ensureVaultIdentity(client);
     setVault(record);
     setPhone(credentials.phone);
     setTelegramUserId(identity.telegramUserId);
+    setPendingClient(null);
+    setPendingCredentials(null);
+    setPendingVault(null);
+    setPassphraseMode(null);
+    setPassphraseError(null);
     startUploadWorker();
     void registerUploadServiceWorker();
     unregisterStreamBridge?.();
@@ -68,6 +87,52 @@ export function AppShell() {
     setStatus("ready");
     setError(null);
     setLoginOpen(false);
+  }
+
+  async function bootstrapVault(
+    client: GramJsClient,
+    credentials: TelegramCredentials,
+  ) {
+    setBusyLabel("Preparing PetaStore Vault and Public channel…");
+    const record = await ensurePetaStoreVault(client);
+    setBusyLabel("Preparing zero-knowledge vault keys…");
+    const gate = await ensureVaultIdentity(client);
+    if (gate.status !== "ready") {
+      setPendingClient(client);
+      setPendingCredentials(credentials);
+      setPendingVault(record);
+      setPassphraseMode(gate.status === "setup-passphrase" ? "setup" : "unlock");
+      setPassphraseError(null);
+      setVault(record);
+      setPhone(credentials.phone);
+      setTelegramUserId(gate.telegramUserId);
+      setStatus("signed-out");
+      setLoginOpen(false);
+      return;
+    }
+
+    await finishVaultReady(record, credentials, gate.identity);
+  }
+
+  async function handlePassphraseSubmit(passphrase: string) {
+    if (!pendingClient || !pendingCredentials || !pendingVault || !passphraseMode) {
+      return;
+    }
+    setPassphraseBusy(true);
+    setPassphraseError(null);
+    try {
+      const ready =
+        passphraseMode === "setup"
+          ? await completeVaultPassphraseSetup(pendingClient, passphrase)
+          : await unlockVaultWithPassphrase(pendingClient, passphrase);
+      await finishVaultReady(pendingVault, pendingCredentials, ready.identity);
+    } catch (err) {
+      setPassphraseError(
+        err instanceof Error ? err.message : "Could not unlock the vault.",
+      );
+    } finally {
+      setPassphraseBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -159,6 +224,13 @@ export function AppShell() {
         connected={status === "ready"}
         onLockVault={() => void handleLogout()}
         onConnect={() => setLoginOpen(true)}
+      />
+      <VaultPassphraseModal
+        open={passphraseMode !== null}
+        mode={passphraseMode ?? "unlock"}
+        busy={passphraseBusy}
+        error={passphraseError}
+        onSubmit={handlePassphraseSubmit}
       />
       <TelegramLoginModal
         open={loginOpen}

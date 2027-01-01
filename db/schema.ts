@@ -58,6 +58,7 @@ export const users = pgTable(
     salt: text("salt").notNull(),
     publicKey: text("public_key").notNull(),
     encryptedPrivateKey: text("encrypted_private_key").notNull(),
+    keyWrapVersion: integer("key_wrap_version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),

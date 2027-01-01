@@ -129,8 +129,8 @@ export function LoginScreen() {
             Sign in to your vault
           </h1>
           <p className="text-pretty font-body text-body-md text-text-muted">
-            Authenticate with your Google account to unlock your encrypted media
-            archive and MTProto storage nodes.
+            Authenticate with your Google account, then unlock the vault
+            passphrase on each new device to decrypt your media.
           </p>
         </div>
 

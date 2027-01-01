@@ -7,6 +7,10 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { AppSidebar, MobileNavButton } from "@/components/app-sidebar";
 import { MaterialIcon } from "@/components/material-icon";
 import { TelegramLoginModal } from "@/components/telegram-login-modal";
+import {
+  VaultPassphraseModal,
+  type VaultPassphraseMode,
+} from "@/components/vault-passphrase-modal";
 import { Button } from "@/components/ui/button";
 import {
   grantLibraryToSecondary,
@@ -24,7 +28,12 @@ import { getActiveClient, getActiveCredentials, restoreTelegramClient } from "@/
 import { getTelegramErrorMessage } from "@/lib/telegram/errors";
 import { restoreSecondaryTelegramClient } from "@/lib/telegram/secondary-session";
 import { ensurePetaStoreVault } from "@/lib/telegram/vault";
-import { ensureVaultIdentity } from "@/lib/upload/identity";
+import {
+  completeVaultPassphraseSetup,
+  ensureVaultIdentity,
+  unlockVaultWithPassphrase,
+} from "@/lib/upload/identity";
+import type { GramJsClient } from "@/lib/telegram/gramjs";
 
 type AlbumRow = { id: string; title: string; itemCount: number };
 type ShareRow = {
@@ -59,6 +68,11 @@ export function AccessSettings() {
   const [selectedAlbumId, setSelectedAlbumId] = useState("");
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [pendingClient, setPendingClient] = useState<GramJsClient | null>(null);
+  const [passphraseMode, setPassphraseMode] =
+    useState<VaultPassphraseMode | null>(null);
+  const [passphraseBusy, setPassphraseBusy] = useState(false);
+  const [passphraseError, setPassphraseError] = useState<string | null>(null);
 
   const loadAccessState = useCallback(async (userId: string) => {
     const [accountPayload, grantPayload, albumPayload, linkPayload, mediaPayload, stored] =
@@ -119,11 +133,23 @@ export function AccessSettings() {
         setApiHash(credentials.apiHash);
       }
       await ensurePetaStoreVault(restored.client);
-      const { identity } = await ensureVaultIdentity(restored.client);
-      setTelegramUserId(identity.telegramUserId);
+      const gate = await ensureVaultIdentity(restored.client);
+      if (gate.status !== "ready") {
+        setPendingClient(restored.client);
+        setTelegramUserId(gate.telegramUserId);
+        setConnected(false);
+        setPassphraseMode(
+          gate.status === "setup-passphrase" ? "setup" : "unlock",
+        );
+        setPassphraseError(null);
+        return;
+      }
+      setPendingClient(null);
+      setPassphraseMode(null);
+      setTelegramUserId(gate.identity.telegramUserId);
       setConnected(true);
       await restoreSecondaryTelegramClient().catch(() => null);
-      await loadAccessState(identity.telegramUserId);
+      await loadAccessState(gate.identity.telegramUserId);
       setError(null);
     } catch (err) {
       setError(getTelegramErrorMessage(err));
@@ -261,6 +287,33 @@ export function AccessSettings() {
       setError(err instanceof Error ? err.message : "Could not revoke share link.");
     } finally {
       setBusy(null);
+    }
+  }
+
+  async function handlePassphraseSubmit(passphrase: string) {
+    if (!pendingClient || !passphraseMode || passphraseMode === "original-device") {
+      return;
+    }
+    setPassphraseBusy(true);
+    setPassphraseError(null);
+    try {
+      const ready =
+        passphraseMode === "setup"
+          ? await completeVaultPassphraseSetup(pendingClient, passphrase)
+          : await unlockVaultWithPassphrase(pendingClient, passphrase);
+      setPendingClient(null);
+      setPassphraseMode(null);
+      setTelegramUserId(ready.identity.telegramUserId);
+      setConnected(true);
+      await restoreSecondaryTelegramClient().catch(() => null);
+      await loadAccessState(ready.identity.telegramUserId);
+      setError(null);
+    } catch (err) {
+      setPassphraseError(
+        err instanceof Error ? err.message : "Could not unlock the vault.",
+      );
+    } finally {
+      setPassphraseBusy(false);
     }
   }
 
@@ -446,6 +499,13 @@ export function AccessSettings() {
         ) : null}
       </main>
 
+      <VaultPassphraseModal
+        open={passphraseMode !== null}
+        mode={passphraseMode ?? "unlock"}
+        busy={passphraseBusy}
+        error={passphraseError}
+        onSubmit={handlePassphraseSubmit}
+      />
       <TelegramLoginModal
         open={masterLoginOpen}
         onOpenChange={setMasterLoginOpen}
