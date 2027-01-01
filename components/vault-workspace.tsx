@@ -11,6 +11,7 @@ import {
   type MouseEvent,
 } from "react";
 
+import { AlbumGallery, type AlbumFolder } from "@/components/album-gallery";
 import { AlbumPickerDialog } from "@/components/album-picker-dialog";
 import { AppSidebar } from "@/components/app-sidebar";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
@@ -25,6 +26,7 @@ import {
   MobileUploadFab,
   MobileVaultHeader,
 } from "@/components/mobile-vault-chrome";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { UploadDrawer } from "@/components/upload-drawer";
 import { createAlbumShareLink, ensureShareAlbum } from "@/lib/access/share";
 import type { StoredVault } from "@/lib/db";
@@ -151,6 +153,7 @@ export function VaultWorkspace({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const nav = parseVaultView(searchParams.get("view"));
+  const openAlbumId = nav === "albums" ? searchParams.get("album") : null;
   const [filter, setFilter] = useState<VisibilityFilter>("all");
   const [query, setQuery] = useState("");
   const storedLayout = useSyncExternalStore(
@@ -175,9 +178,13 @@ export function VaultWorkspace({
   });
   const [records, setRecords] = useState<VaultMediaItem[]>([]);
   const [previewById, setPreviewById] = useState<Record<string, string>>({});
-  const [albums, setAlbums] = useState<Array<{ id: string; title: string; itemCount: number }>>([]);
-  const [openAlbumId, setOpenAlbumId] = useState<string | null>(null);
-  const [albumItemIds, setAlbumItemIds] = useState<string[] | null>(null);
+  const [albums, setAlbums] = useState<AlbumFolder[]>([]);
+  const [albumItemIdsByAlbum, setAlbumItemIdsByAlbum] = useState<
+    Record<string, string[]>
+  >({});
+  const albumItemIds = openAlbumId
+    ? (albumItemIdsByAlbum[openAlbumId] ?? null)
+    : null;
   const [shareLinks, setShareLinks] = useState<Array<{ id: string; albumId: string }>>([]);
   const [activeItem, setActiveItem] = useState<GalleryMediaItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -213,7 +220,19 @@ export function VaultWorkspace({
     () => (connected && telegramUserId ? media : []),
     [connected, media, telegramUserId],
   );
-  const visibleAlbums = connected && telegramUserId ? albums : [];
+  const visibleAlbums = useMemo(
+    () => (connected && telegramUserId ? albums : []),
+    [albums, connected, telegramUserId],
+  );
+  const filteredAlbums = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) {
+      return visibleAlbums;
+    }
+    return visibleAlbums.filter((album) =>
+      album.title.toLowerCase().includes(normalized),
+    );
+  }, [query, visibleAlbums]);
   const visibleShareLinks = connected && telegramUserId ? shareLinks : [];
 
   const visibleItems = useMemo(() => {
@@ -225,12 +244,12 @@ export function VaultWorkspace({
       if (nav === "large-videos" && !item.isLargeVideo) {
         return false;
       }
-      if (nav === "albums" && albumItemIds && !albumItemIds.includes(item.id)) {
-        return false;
+      if (nav === "albums" && openAlbumId) {
+        return Boolean(albumItemIds?.includes(item.id));
       }
       return matchesQuery(item, normalized);
     });
-  }, [albumItemIds, filter, galleryItems, nav, query]);
+  }, [albumItemIds, filter, galleryItems, nav, openAlbumId, query]);
 
   const pageSize = pageSizeForLayout(layout);
   const totalPages = totalPagesFor(visibleItems.length, pageSize);
@@ -244,11 +263,17 @@ export function VaultWorkspace({
     () => slicePage(visibleItems, currentPage + 1, pageSize),
     [currentPage, pageSize, visibleItems],
   );
-  const hydrateIdsKey = useMemo(
-    () =>
-      [...pageItems, ...prefetchItems].map((item) => item.id).join(","),
-    [pageItems, prefetchItems],
-  );
+  const hydrateIdsKey = useMemo(() => {
+    const ids = [...pageItems, ...prefetchItems].map((item) => item.id);
+    if (nav === "all-media" || (nav === "albums" && !openAlbumId)) {
+      for (const album of filteredAlbums) {
+        if (album.coverMediaId) {
+          ids.push(album.coverMediaId);
+        }
+      }
+    }
+    return [...new Set(ids)].join(",");
+  }, [filteredAlbums, nav, openAlbumId, pageItems, prefetchItems]);
 
   const visibleIds = useMemo(
     () => visibleItems.map((item) => item.id),
@@ -314,6 +339,22 @@ export function VaultWorkspace({
   function changeLayout(nextLayout: GalleryLayout) {
     localStorage.setItem(GALLERY_LAYOUT_KEY, nextLayout);
     writeGalleryState(1, nextLayout);
+  }
+
+  function writeAlbumView(albumId: string | null) {
+    const params = new URLSearchParams(searchParams.toString());
+    params.set("view", "albums");
+    if (albumId) {
+      params.set("album", albumId);
+    } else {
+      params.delete("album");
+    }
+    params.delete("page");
+    router.replace(`/?${params.toString()}`, { scroll: false });
+  }
+
+  function openAlbum(albumId: string) {
+    writeAlbumView(albumId);
   }
 
   function clearSelection() {
@@ -563,6 +604,31 @@ export function VaultWorkspace({
       setShareLinks(linkPayload.links ?? []);
     });
   }, [connected, telegramUserId]);
+
+  useEffect(() => {
+    if (!openAlbumId || !telegramUserId) {
+      return;
+    }
+
+    let cancelled = false;
+    void fetch(
+      `/api/albums/${openAlbumId}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
+    )
+      .then((res) => res.json())
+      .then(async (payload: { items?: VaultMediaItem[] }) => {
+        const items = await decryptVaultMediaItems(payload.items ?? []);
+        if (!cancelled) {
+          setAlbumItemIdsByAlbum((current) => ({
+            ...current,
+            [openAlbumId]: items.map((item) => item.id),
+          }));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openAlbumId, telegramUserId]);
 
   const fingerprint = vault?.vaultChannelId
     ? `0x${vault.vaultChannelId.slice(0, 4)}...${vault.vaultChannelId.slice(-4)}`
@@ -907,6 +973,7 @@ export function VaultWorkspace({
                 <span className="font-label text-label-lg">Connect Telegram</span>
               </button>
             )}
+            <ThemeToggle />
             <button
               type="button"
               onClick={onLockVault}
@@ -959,8 +1026,7 @@ export function VaultWorkspace({
                       type="button"
                       className="font-label text-label-md text-text-muted hover:text-text-primary"
                       onClick={() => {
-                        setOpenAlbumId(null);
-                        setAlbumItemIds(null);
+                        writeAlbumView(null);
                       }}
                     >
                       Back to albums
@@ -993,6 +1059,23 @@ export function VaultWorkspace({
                   <GalleryLayoutToggle layout={layout} onChange={changeLayout} />
                 </div>
               </div>
+              {nav === "all-media" && filteredAlbums.length > 0 ? (
+                <div className="grid gap-md">
+                  <div className="flex items-center justify-between gap-md">
+                    <h2 className="font-title text-title-md text-text-primary">Folders</h2>
+                    <span className="font-mono text-mono-sm text-text-muted tabular-nums">
+                      {filteredAlbums.length}{" "}
+                      {filteredAlbums.length === 1 ? "album" : "albums"}
+                    </span>
+                  </div>
+                  <AlbumGallery
+                    albums={filteredAlbums}
+                    layout={layout}
+                    previewById={previewById}
+                    onOpen={openAlbum}
+                  />
+                </div>
+              ) : null}
               {visibleItems.length > 0 ? (
                 <>
                   <MediaGallery
@@ -1030,39 +1113,32 @@ export function VaultWorkspace({
               )}
             </section>
           ) : nav === "albums" ? (
-            <section className="rounded-card border border-border-subtle bg-surface-elevated p-xl">
-              <h1 className="font-headline text-headline-md text-text-primary">Albums</h1>
-              {visibleAlbums.length === 0 ? (
-                <p className="mt-md text-body-md text-text-muted">
-                  Albums will appear here after you group vault media.
-                </p>
+            <section className="flex min-h-0 flex-1 flex-col gap-lg">
+              <div className="flex flex-wrap items-center justify-between gap-md">
+                <h1 className="font-headline text-title-lg text-text-primary md:text-headline-md">
+                  Albums
+                </h1>
+                <div className="flex items-center gap-md">
+                  <span className="font-mono text-mono-sm text-text-muted tabular-nums">
+                    {filteredAlbums.length}{" "}
+                    {filteredAlbums.length === 1 ? "folder" : "folders"}
+                  </span>
+                  <GalleryLayoutToggle layout={layout} onChange={changeLayout} />
+                </div>
+              </div>
+              {filteredAlbums.length === 0 ? (
+                <div className="rounded-card border border-border-subtle bg-surface-elevated p-xl text-body-md text-text-muted">
+                  {query.trim()
+                    ? "No folders match this search."
+                    : "Albums will appear here after you group vault media."}
+                </div>
               ) : (
-                <ul className="mt-lg grid gap-sm">
-                  {visibleAlbums.map((album) => (
-                    <li key={album.id}>
-                      <button
-                        type="button"
-                        className="font-label text-label-lg text-text-primary underline-offset-2 hover:underline"
-                        onClick={() => {
-                          if (!telegramUserId) {
-                            return;
-                          }
-                          setOpenAlbumId(album.id);
-                          void fetch(
-                            `/api/albums/${album.id}?telegramUserId=${encodeURIComponent(telegramUserId)}`,
-                          )
-                            .then((res) => res.json())
-                            .then(async (payload: { items?: VaultMediaItem[] }) => {
-                              const items = await decryptVaultMediaItems(payload.items ?? []);
-                              setAlbumItemIds(items.map((item) => item.id));
-                            });
-                        }}
-                      >
-                        {album.title} · {album.itemCount} items
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                <AlbumGallery
+                  albums={filteredAlbums}
+                  layout={layout}
+                  previewById={previewById}
+                  onOpen={openAlbum}
+                />
               )}
             </section>
           ) : nav === "shared-links" ? (

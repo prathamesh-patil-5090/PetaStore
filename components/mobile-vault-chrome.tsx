@@ -5,6 +5,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import type { RefObject } from "react";
 
 import { MaterialIcon } from "@/components/material-icon";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { parseVaultView, type AppNavId } from "@/lib/nav";
 
 export type VisibilityFilter = "all" | "aes-256" | "tg-public";
@@ -66,6 +67,7 @@ export function MobileVaultHeader({
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-sm">
+          <ThemeToggle compact />
           {!connected && !readOnly && onConnect ? (
             <button
               type="button"

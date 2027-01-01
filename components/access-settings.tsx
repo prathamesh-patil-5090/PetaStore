@@ -8,6 +8,7 @@ import { AppSidebar } from "@/components/app-sidebar";
 import { MaterialIcon } from "@/components/material-icon";
 import { MobileBottomNav } from "@/components/mobile-vault-chrome";
 import { TelegramLoginModal } from "@/components/telegram-login-modal";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { resolveSignedInAccount } from "@/lib/auth/account";
 import {
   VaultPassphraseModal,
@@ -415,6 +416,7 @@ export function AccessSettings() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-sm">
+            <ThemeToggle compact />
             <Link
               href="/"
               className="inline-flex shrink-0 items-center gap-sm rounded-button border border-border-subtle px-md py-sm font-label text-label-lg text-text-primary hover:bg-surface-hover"

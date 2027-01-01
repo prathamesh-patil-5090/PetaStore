@@ -44,14 +44,21 @@ export async function GET(request: Request) {
     .select({
       albumId: albumItems.albumId,
       mediaItemId: albumItems.mediaItemId,
+      position: albumItems.position,
     })
     .from(albumItems);
 
   return Response.json({
-    albums: rows.map((album) => ({
-      ...album,
-      itemCount: counts.filter((row) => row.albumId === album.id).length,
-    })),
+    albums: rows.map((album) => {
+      const items = counts
+        .filter((row) => row.albumId === album.id)
+        .sort((left, right) => left.position - right.position);
+      return {
+        ...album,
+        itemCount: items.length,
+        coverMediaId: items[0]?.mediaItemId ?? null,
+      };
+    }),
   });
 }
 

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { MaterialIcon } from "@/components/material-icon";
 import { TelegramLoginModal } from "@/components/telegram-login-modal";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import {
   decryptSharedAlbum,
@@ -106,24 +107,27 @@ export function ShareAlbumViewer({ token }: ShareAlbumViewerProps) {
   return (
     <div className="min-h-screen bg-canvas text-text-primary">
       <header className="border-b border-border-subtle bg-surface-elevated px-lg py-lg">
-        <div className="mx-auto flex max-w-6xl items-start gap-md">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-button bg-primary">
-            <MaterialIcon
-              name="enhanced_encryption"
-              filled
-              size={18}
-              className="text-on-primary"
-            />
+        <div className="mx-auto flex max-w-6xl items-start justify-between gap-md">
+          <div className="flex min-w-0 items-start gap-md">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-button bg-primary">
+              <MaterialIcon
+                name="enhanced_encryption"
+                filled
+                size={18}
+                className="text-on-primary"
+              />
+            </div>
+            <div>
+              <p className="font-mono text-mono-sm text-text-muted">PetaStore shared album</p>
+              <h1 className="font-headline text-headline-md">
+                {metadata?.albumTitle ?? "Shared album"}
+              </h1>
+              <p className="mt-sm text-body-sm text-text-muted">
+                The decryption key is read from window.location.hash and never sent to the server.
+              </p>
+            </div>
           </div>
-          <div>
-            <p className="font-mono text-mono-sm text-text-muted">PetaStore shared album</p>
-            <h1 className="font-headline text-headline-md">
-              {metadata?.albumTitle ?? "Shared album"}
-            </h1>
-            <p className="mt-sm text-body-sm text-text-muted">
-              The decryption key is read from window.location.hash and never sent to the server.
-            </p>
-          </div>
+          <ThemeToggle compact />
         </div>
       </header>
 
@@ -179,7 +183,7 @@ export function ShareAlbumViewer({ token }: ShareAlbumViewerProps) {
       </main>
 
       {activeItem && activeUrl ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/90 p-lg">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-lg">
           <button
             type="button"
             className="absolute right-lg top-lg rounded-button border border-border-subtle px-md py-sm"

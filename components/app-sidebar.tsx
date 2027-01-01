@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 
 import { MaterialIcon } from "@/components/material-icon";
 import {
@@ -20,6 +20,27 @@ type AppSidebarProps = {
   onMobileOpenChange: (open: boolean) => void;
   viewer?: boolean;
 };
+
+const RAIL_EVENT = "petastore-rail";
+
+function subscribeRailCollapsed(onStoreChange: () => void) {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(RAIL_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(RAIL_EVENT, onStoreChange);
+  };
+}
+
+function readRailCollapsed() {
+  return window.localStorage.getItem(RAIL_COLLAPSED_KEY) === "1";
+}
+
+function writeRailCollapsed(next: boolean) {
+  window.localStorage.setItem(RAIL_COLLAPSED_KEY, next ? "1" : "0");
+  document.documentElement.setAttribute("data-rail-collapsed", next ? "1" : "0");
+  window.dispatchEvent(new Event(RAIL_EVENT));
+}
 
 function NavLinks({
   active,
@@ -105,20 +126,22 @@ export function AppSidebar({
   onMobileOpenChange,
   viewer = false,
 }: AppSidebarProps) {
-  const [collapsed, setCollapsed] = useState(false);
+  const collapsed = useSyncExternalStore(
+    subscribeRailCollapsed,
+    readRailCollapsed,
+    () => false,
+  );
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      if (window.localStorage.getItem(RAIL_COLLAPSED_KEY) === "1") {
-        setCollapsed(true);
-      }
-    }, 0);
-    return () => window.clearTimeout(timer);
+  useLayoutEffect(() => {
+    try {
+      writeRailCollapsed(readRailCollapsed());
+    } catch {
+      document.documentElement.setAttribute("data-rail-collapsed", "0");
+    }
   }, []);
 
   function updateCollapsed(next: boolean) {
-    setCollapsed(next);
-    window.localStorage.setItem(RAIL_COLLAPSED_KEY, next ? "1" : "0");
+    writeRailCollapsed(next);
   }
 
   const railWidth = collapsed ? "w-rail-collapsed" : "w-rail-width";
@@ -126,7 +149,7 @@ export function AppSidebar({
   return (
     <>
       <aside
-        className={`${railWidth} sticky top-0 hidden h-screen shrink-0 flex-col justify-between self-start overflow-hidden border-r border-border-subtle bg-surface-elevated md:flex`}
+        className={`vault-rail ${railWidth} sticky top-0 hidden h-screen shrink-0 flex-col justify-between self-start overflow-hidden border-r border-border-subtle bg-surface-elevated md:flex`}
       >
         <div className={`flex flex-col gap-xl ${collapsed ? "items-center px-sm py-lg" : "p-lg"}`}>
           <div

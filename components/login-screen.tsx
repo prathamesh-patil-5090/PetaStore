@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { MaterialIcon } from "@/components/material-icon";
+import { ThemeToggle } from "@/components/theme-toggle";
 import { authClient } from "@/lib/auth/client";
 import {
   DEFAULT_MASTER_EMAIL,
@@ -87,7 +88,10 @@ export function LoginScreen() {
   }
 
   return (
-    <main className="flex min-h-screen w-full flex-col items-center justify-center bg-canvas p-xl">
+    <main className="relative flex min-h-screen w-full flex-col items-center justify-center bg-canvas p-xl">
+      <div className="absolute top-xl right-xl">
+        <ThemeToggle compact />
+      </div>
       <section
         aria-labelledby="login-heading"
         className="flex w-full max-w-[28rem] flex-col gap-xl rounded-card border border-border-subtle bg-surface-elevated p-2xl"
@@ -139,7 +143,7 @@ export function LoginScreen() {
             type="button"
             disabled={busy}
             onClick={() => void handleContinue()}
-            className="inline-flex w-full items-center justify-center gap-md rounded-button bg-text-primary px-lg py-3 text-canvas transition-colors duration-120 ease-out hover:bg-on-primary-container focus-visible:ring-2 focus-visible:ring-electric-indigo focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated focus-visible:outline-none disabled:opacity-60"
+            className="inline-flex w-full items-center justify-center gap-md rounded-button bg-text-primary px-lg py-3 text-canvas transition-opacity duration-120 ease-out hover:opacity-90 focus-visible:ring-2 focus-visible:ring-electric-indigo focus-visible:ring-offset-2 focus-visible:ring-offset-surface-elevated focus-visible:outline-none disabled:opacity-60"
           >
             <GoogleMark />
             <span className="font-label text-label-lg">

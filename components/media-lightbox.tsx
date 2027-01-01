@@ -214,7 +214,7 @@ function MediaLightboxInner({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/80 p-lg">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-lg">
       <button
         type="button"
         className="absolute inset-0"
