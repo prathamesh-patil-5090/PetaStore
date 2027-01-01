@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { AppSidebar, MobileNavButton } from "@/components/app-sidebar";
+import { AppSidebar } from "@/components/app-sidebar";
 import { MaterialIcon } from "@/components/material-icon";
+import { MobileBottomNav } from "@/components/mobile-vault-chrome";
 import { TelegramLoginModal } from "@/components/telegram-login-modal";
 import { resolveSignedInAccount } from "@/lib/auth/account";
 import {
@@ -405,7 +406,6 @@ export function AccessSettings() {
       <header className="border-b border-border-subtle bg-surface-elevated">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-md px-lg py-md">
           <div className="flex min-w-0 items-center gap-md">
-            <MobileNavButton onClick={() => setMobileNavOpen(true)} />
             <div className="min-w-0">
               <p className="font-mono text-mono-sm text-text-muted">PetaStore</p>
               <h1 className="truncate font-headline text-headline-md">
@@ -439,7 +439,7 @@ export function AccessSettings() {
         </div>
       </header>
 
-      <main className="mx-auto grid w-full max-w-5xl gap-lg px-lg py-xl">
+      <main className="mx-auto grid w-full max-w-5xl gap-lg px-lg py-xl pb-28 md:pb-xl">
         {booting ? (
           <p className="text-body-md text-text-muted">Restoring master Telegram session…</p>
         ) : null}
@@ -646,6 +646,7 @@ export function AccessSettings() {
         }}
       />
       </div>
+      <MobileBottomNav active="access-control" />
     </div>
   );
 }

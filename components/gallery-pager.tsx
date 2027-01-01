@@ -27,7 +27,7 @@ export function GalleryPager({
   return (
     <nav
       aria-label="Gallery pagination"
-      className="flex flex-col gap-sm rounded-card border border-border-subtle bg-surface-elevated px-md py-sm md:flex-row md:items-center md:justify-between"
+      className="mb-16 flex flex-col gap-sm rounded-card border border-border-subtle bg-surface-elevated px-md py-sm md:mb-0 md:flex-row md:items-center md:justify-between"
     >
       <p className="font-mono text-mono-sm text-text-muted tabular-nums">
         Showing {start}–{end} of {totalItems}

@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { AlbumPickerDialog } from "@/components/album-picker-dialog";
-import { AppSidebar, MobileNavButton } from "@/components/app-sidebar";
+import { AppSidebar } from "@/components/app-sidebar";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
 import { GalleryLayoutToggle } from "@/components/gallery-layout-toggle";
 import { GalleryPager } from "@/components/gallery-pager";
@@ -20,6 +20,11 @@ import { GallerySelectionBar } from "@/components/gallery-selection-bar";
 import { MaterialIcon } from "@/components/material-icon";
 import { MediaGallery } from "@/components/media-gallery";
 import { MediaLightbox } from "@/components/media-lightbox";
+import {
+  MobileBottomNav,
+  MobileUploadFab,
+  MobileVaultHeader,
+} from "@/components/mobile-vault-chrome";
 import { UploadDrawer } from "@/components/upload-drawer";
 import { createAlbumShareLink, ensureShareAlbum } from "@/lib/access/share";
 import type { StoredVault } from "@/lib/db";
@@ -119,6 +124,16 @@ function readStoredGalleryLayout(): GalleryLayout {
   return parseGalleryLayout(localStorage.getItem(GALLERY_LAYOUT_KEY)) ?? "grid";
 }
 
+function subscribeMobileViewport(onStoreChange: () => void) {
+  const mediaQuery = window.matchMedia("(max-width: 767px)");
+  mediaQuery.addEventListener("change", onStoreChange);
+  return () => mediaQuery.removeEventListener("change", onStoreChange);
+}
+
+function readMobileViewport() {
+  return window.matchMedia("(max-width: 767px)").matches;
+}
+
 export function VaultWorkspace({
   vault,
   phone,
@@ -132,6 +147,7 @@ export function VaultWorkspace({
   const router = useRouter();
   const searchParams = useSearchParams();
   const searchRef = useRef<HTMLInputElement>(null);
+  const mobileSearchRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const nav = parseVaultView(searchParams.get("view"));
@@ -142,8 +158,13 @@ export function VaultWorkspace({
     readStoredGalleryLayout,
     () => "grid" as const,
   );
-  const layout =
-    parseGalleryLayout(searchParams.get("layout")) ?? storedLayout;
+  const urlLayout = parseGalleryLayout(searchParams.get("layout"));
+  const isMobileViewport = useSyncExternalStore(
+    subscribeMobileViewport,
+    readMobileViewport,
+    () => false,
+  );
+  const layout = urlLayout ?? (isMobileViewport ? "grid" : storedLayout);
   const urlPage = parsePageNumber(searchParams.get("page"));
   const [queue, setQueue] = useState<UploadQueueSnapshot>({
     jobs: [],
@@ -325,7 +346,8 @@ export function VaultWorkspace({
     function onKeyDown(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
-        searchRef.current?.focus();
+        const mobile = window.matchMedia("(max-width: 767px)").matches;
+        (mobile ? mobileSearchRef : searchRef).current?.focus();
         return;
       }
 
@@ -786,9 +808,25 @@ export function VaultWorkspace({
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex min-h-topbar-height flex-wrap items-center justify-between gap-lg border-b border-border-subtle bg-canvas/90 px-xl py-md backdrop-blur-md">
+        <MobileVaultHeader
+          query={query}
+          filter={filter}
+          searchRef={mobileSearchRef}
+          connected={connected}
+          readOnly={readOnly}
+          onConnect={onConnect}
+          onLockVault={onLockVault}
+          onQueryChange={(value) => {
+            setQuery(value);
+            changePage(1);
+          }}
+          onFilterChange={(value) => {
+            setFilter(value);
+            changePage(1);
+          }}
+        />
+        <header className="sticky top-0 z-30 hidden min-h-topbar-height flex-wrap items-center justify-between gap-lg border-b border-border-subtle bg-canvas/90 px-xl py-md backdrop-blur-md md:flex">
           <div className="flex min-w-[280px] flex-1 flex-wrap items-center gap-lg">
-            <MobileNavButton onClick={() => setMobileNavOpen(true)} />
             <form
               role="search"
               className="relative flex w-full max-w-[28rem] items-center"
@@ -849,20 +887,6 @@ export function VaultWorkspace({
           </div>
 
           <div className="flex items-center gap-md">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              accept="image/*,video/*,.dng,.raf,.arw,.cr2,.nef,.mkv,.mov"
-              onChange={(event) => {
-                const files = Array.from(event.target.files ?? []);
-                event.target.value = "";
-                if (files.length > 0) {
-                  void queueUploadFiles(files);
-                }
-              }}
-            />
             {connected && !readOnly ? (
               <button
                 type="button"
@@ -894,7 +918,22 @@ export function VaultWorkspace({
           </div>
         </header>
 
-        <main className={`flex flex-1 flex-col gap-lg p-lg md:p-xl ${selectedIds.size > 0 ? "pb-32" : "pb-24"}`}>
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          accept="image/*,video/*,.dng,.raf,.arw,.cr2,.nef,.mkv,.mov"
+          onChange={(event) => {
+            const files = Array.from(event.target.files ?? []);
+            event.target.value = "";
+            if (files.length > 0) {
+              void queueUploadFiles(files);
+            }
+          }}
+        />
+
+        <main className={`flex flex-1 flex-col gap-lg p-lg md:p-xl ${selectedIds.size > 0 ? "pb-52 md:pb-32" : "pb-52 md:pb-24"}`}>
           {!connected ? (
             <div className="rounded-card border border-border-subtle bg-surface-elevated px-lg py-md text-body-md text-text-muted">
               {statusLabel}
@@ -927,17 +966,29 @@ export function VaultWorkspace({
                       Back to albums
                     </button>
                   ) : null}
-                  <h1 className="font-headline text-headline-md text-text-primary">
-                    {nav === "large-videos"
-                      ? "Large Videos (>2GB)"
-                      : nav === "albums"
-                        ? albums.find((album) => album.id === openAlbumId)?.title ?? "Album"
-                        : "All Media"}
+                  <h1 className="font-headline text-title-lg text-text-primary md:text-headline-md">
+                    {nav === "large-videos" ? (
+                      <>
+                        <span className="md:hidden">Videos</span>
+                        <span className="hidden md:inline">Large Videos (&gt;2GB)</span>
+                      </>
+                    ) : nav === "albums" ? (
+                      albums.find((album) => album.id === openAlbumId)?.title ?? "Album"
+                    ) : (
+                      <>
+                        <span className="md:hidden">Media</span>
+                        <span className="hidden md:inline">All Media</span>
+                      </>
+                    )}
                   </h1>
                 </div>
                 <div className="flex items-center gap-md">
                   <span className="font-mono text-mono-sm text-text-muted tabular-nums">
-                    {visibleItems.length} items · {nav === "large-videos" ? "sharded" : "AES-256-GCM"}
+                    {visibleItems.length} items
+                    <span className="hidden md:inline">
+                      {" "}
+                      · {nav === "large-videos" ? "sharded" : "AES-256-GCM"}
+                    </span>
                   </span>
                   <GalleryLayoutToggle layout={layout} onChange={changeLayout} />
                 </div>
@@ -1046,6 +1097,10 @@ export function VaultWorkspace({
         </main>
       </div>
 
+      {readOnly || !connected || selectedIds.size > 0 ? null : (
+        <MobileUploadFab lifted onClick={() => fileInputRef.current?.click()} />
+      )}
+      <MobileBottomNav viewer={readOnly} />
       {readOnly ? null : <UploadDrawer queue={queue} />}
       {readOnly ? null : (
       <GallerySelectionBar

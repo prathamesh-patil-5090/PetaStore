@@ -34,7 +34,7 @@ export function GallerySelectionBar({
   }
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex justify-center px-md md:bottom-6">
+    <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 flex justify-center px-md md:bottom-6">
       <div className="pointer-events-auto flex max-w-[min(100%,56rem)] flex-wrap items-center justify-center gap-sm rounded-modal border border-border-subtle bg-surface-elevated/95 px-md py-sm shadow-lg backdrop-blur-md">
         <span className="px-sm font-label text-label-md text-text-primary tabular-nums">
           {selectedCount} selected

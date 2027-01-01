@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
 import { MaterialIcon } from "@/components/material-icon";
@@ -69,19 +77,30 @@ function PrivacyProgressMeter({
   );
 }
 
-function PrivacyBadge({ item }: { item: GalleryMediaItem }) {
+function PrivacyBadge({
+  item,
+  compact = false,
+}: {
+  item: GalleryMediaItem;
+  compact?: boolean;
+}) {
+  const pad = compact ? "px-2 py-0.5" : "px-2.5 py-1";
   if (item.visibility === "aes-256") {
     return (
-      <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald bg-emerald-container px-2.5 py-1 text-on-emerald-container">
-        <MaterialIcon name="lock" size={14} />
+      <span
+        className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-emerald bg-emerald-container ${pad} text-on-emerald-container`}
+      >
+        <MaterialIcon name="lock" size={compact ? 12 : 14} />
         <span className="font-mono text-mono-sm">AES-256</span>
       </span>
     );
   }
 
   return (
-    <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-sky-blue bg-sky-container px-2.5 py-1 text-on-sky-container">
-      <MaterialIcon name="public" size={14} />
+    <span
+      className={`inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-sky-blue bg-sky-container ${pad} text-on-sky-container`}
+    >
+      <MaterialIcon name="public" size={compact ? 12 : 14} />
       <span className="font-mono text-mono-sm">TG Public</span>
     </span>
   );
@@ -110,6 +129,16 @@ function SelectionMark({
       <MaterialIcon name="check" size={14} />
     </span>
   );
+}
+
+function subscribeMobileViewport(onStoreChange: () => void) {
+  const mediaQuery = window.matchMedia("(max-width: 767px)");
+  mediaQuery.addEventListener("change", onStoreChange);
+  return () => mediaQuery.removeEventListener("change", onStoreChange);
+}
+
+function readMobileViewport() {
+  return window.matchMedia("(max-width: 767px)").matches;
 }
 
 function ListCheckbox({ selected }: { selected: boolean }) {
@@ -144,6 +173,11 @@ export function MediaGallery({
 }: MediaGalleryProps) {
   const parentRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  const isMobile = useSyncExternalStore(
+    subscribeMobileViewport,
+    readMobileViewport,
+    () => false,
+  );
   const pointerTypeRef = useRef<string>("mouse");
   const suppressClickRef = useRef(false);
   const holdRef = useRef<{
@@ -153,6 +187,9 @@ export function MediaGallery({
     startY: number;
     held: boolean;
   } | null>(null);
+
+  const isList = layout === "list";
+  const isMobileGrid = isMobile && !isList;
 
   useEffect(() => {
     const node = parentRef.current;
@@ -165,7 +202,7 @@ export function MediaGallery({
     observer.observe(node);
     setWidth(node.clientWidth);
     return () => observer.disconnect();
-  }, []);
+  }, [isMobileGrid]);
 
   useEffect(() => {
     return () => {
@@ -179,7 +216,6 @@ export function MediaGallery({
     () => buildJustifiedRows(items, width),
     [items, width],
   );
-  const isList = layout === "list";
 
   const virtualizer = useVirtualizer({
     count: isList ? items.length : rows.length,
@@ -293,6 +329,75 @@ export function MediaGallery({
     },
   });
 
+  if (isMobileGrid) {
+    return (
+      <div
+        ref={parentRef}
+        className="grid grid-cols-2 gap-md"
+        aria-label="Media gallery"
+      >
+        {items.map((item) => {
+          const selected = selectedIds.has(item.id);
+          return (
+            <article
+              key={item.id}
+              data-visibility={item.visibility}
+              data-media-id={item.id}
+              data-selected={selected ? "true" : "false"}
+              className={`relative select-none overflow-hidden rounded-card border bg-surface-elevated [-webkit-touch-callout:none] ${
+                selected ? "border-electric-indigo" : "border-border-subtle"
+              }`}
+              {...interactionProps(item)}
+            >
+              <div className="relative aspect-square bg-surface-hover">
+                {item.previewUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={item.previewUrl}
+                    alt={item.filename}
+                    draggable={false}
+                    className="pointer-events-none h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center text-text-muted">
+                    <MaterialIcon name={item.isVideo ? "movie" : "lock"} size={28} />
+                  </div>
+                )}
+                <SelectionMark selected={selected} visible={isSelectionMode} />
+                <div className="pointer-events-none absolute top-2 right-2">
+                  <PrivacyBadge item={item} compact />
+                </div>
+                {item.isVideo ? (
+                  <div className="pointer-events-none absolute bottom-2 left-2">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-canvas/85 px-2 py-0.5 text-text-primary">
+                      <MaterialIcon name="play_arrow" size={14} />
+                      <span className="font-mono text-mono-sm">Video</span>
+                    </span>
+                  </div>
+                ) : null}
+              </div>
+              <div className="grid gap-0.5 px-md py-sm">
+                <p className="truncate font-label text-label-md text-text-primary">
+                  {item.filename}
+                </p>
+                <p className="font-mono text-mono-sm text-text-muted tabular-nums">
+                  {formatBytes(item.sizeBytes)}
+                </p>
+                {busyId === item.id ? (
+                  <PrivacyProgressMeter
+                    progress={
+                      privacyProgress?.mediaId === item.id ? privacyProgress : null
+                    }
+                  />
+                ) : null}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
     <div
       ref={parentRef}
@@ -363,11 +468,11 @@ export function MediaGallery({
                       />
                     ) : null}
                   </div>
-                  <div className="hidden shrink-0 md:block">
-                    <PrivacyBadge item={item} />
+                  <div className="shrink-0">
+                    <PrivacyBadge item={item} compact />
                   </div>
                   {readOnly ? null : (
-                  <div className="flex shrink-0 items-center gap-sm">
+                  <div className="hidden shrink-0 items-center gap-sm md:flex">
                     <button
                       type="button"
                       disabled={busyId === item.id}

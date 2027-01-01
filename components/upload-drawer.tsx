@@ -86,6 +86,9 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
   const speedMBs = (queue.bytesPerSecond / (1024 * 1024)).toFixed(1);
   const queuePaused = queue.paused;
   const telemetry = `${doneCount}/${totalCount} files • ${uploadedMB} / ${totalMB} MB • ${speedMBs} MB/s`;
+  const mobilePeek = queueIdle
+    ? `Upload queue · ${UPLOAD_WORKERS} Workers`
+    : `${doneCount}/${totalCount} files · ${UPLOAD_WORKERS} Workers · ${speedMBs} MB/s`;
 
   useEffect(() => {
     if (mountedAtRef.current === 0) {
@@ -119,25 +122,98 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
 
   if (!open) {
     return (
-      <button
-        type="button"
-        aria-label="Show upload queue"
-        onClick={showQueue}
-        className="pointer-events-auto fixed right-14 bottom-4 z-40 inline-flex items-center gap-sm rounded-card border border-border-subtle bg-surface-elevated/95 px-md py-sm font-mono text-mono-sm text-text-primary shadow-lg backdrop-blur-md md:right-16 md:bottom-4"
-      >
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${queueIdle ? "bg-text-muted" : "bg-electric-indigo"}`}
-          aria-hidden="true"
-        />
-        {queueIdle ? "Upload queue" : telemetry}
-      </button>
+      <>
+        <button
+          type="button"
+          aria-label="Show upload queue"
+          onClick={showQueue}
+          className="pointer-events-auto fixed right-14 bottom-4 z-40 hidden items-center gap-sm rounded-card border border-border-subtle bg-surface-elevated/95 px-md py-sm font-mono text-mono-sm text-text-primary shadow-lg backdrop-blur-md md:inline-flex md:right-16 md:bottom-4"
+        >
+          <span
+            className={`h-2 w-2 shrink-0 rounded-full ${queueIdle ? "bg-text-muted" : "bg-electric-indigo"}`}
+            aria-hidden="true"
+          />
+          {queueIdle ? "Upload queue" : telemetry}
+        </button>
+        <button
+          type="button"
+          aria-label="Show upload queue"
+          onClick={showQueue}
+          className="pointer-events-auto fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 flex items-center justify-between gap-md border-t border-border-subtle bg-surface-elevated/95 px-lg py-sm text-left backdrop-blur-md md:hidden"
+        >
+          <span className="truncate font-mono text-mono-sm text-text-primary tabular-nums">
+            {mobilePeek}
+          </span>
+          <MaterialIcon name="expand_less" size={18} className="text-text-muted" />
+        </button>
+      </>
     );
   }
 
   return (
+    <>
     <aside
       aria-label="Active upload queue"
-      className="pointer-events-auto fixed right-4 bottom-16 z-40 flex w-[500px] max-w-[calc(100vw-2rem)] flex-col gap-sm rounded-card border border-border-subtle bg-surface-elevated/95 p-md shadow-lg backdrop-blur-md md:right-6 md:bottom-16 md:gap-md md:p-lg"
+      className="pointer-events-auto fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-30 flex flex-col gap-sm rounded-t-card border border-border-subtle bg-surface-elevated/95 p-md shadow-lg backdrop-blur-md md:hidden"
+    >
+      <div className="mx-auto h-1 w-10 rounded-full bg-border-subtle" aria-hidden="true" />
+      <div className="flex items-center justify-between gap-md">
+        <span className="truncate font-mono text-mono-sm text-text-primary tabular-nums">
+          {queuePaused ? `Paused · ${mobilePeek}` : mobilePeek}
+        </span>
+        <div className="flex shrink-0 items-center gap-xs">
+          <button
+            type="button"
+            aria-label={queuePaused ? "Resume upload queue" : "Pause upload queue"}
+            onClick={() => void setUploadQueuePaused(!queuePaused)}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-button border border-border-subtle bg-surface-hover text-text-primary"
+          >
+            <MaterialIcon name={queuePaused ? "play_arrow" : "pause"} size={16} />
+          </button>
+          <button
+            type="button"
+            aria-label="Hide upload queue"
+            onClick={hideQueue}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-button border border-border-subtle bg-surface-hover text-text-primary"
+          >
+            <MaterialIcon name="expand_more" size={16} />
+          </button>
+        </div>
+      </div>
+      <div
+        className="h-2 w-full overflow-hidden rounded-full bg-surface-hover"
+        role="progressbar"
+        aria-valuenow={progress}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label="Upload progress"
+      >
+        <div
+          className="h-full rounded-full bg-electric-indigo"
+          style={{ width: `${progress}%` }}
+        />
+      </div>
+      {activeFiles.length > 0 || queuedFiles.length > 0 ? (
+        <ul className="flex max-h-28 flex-col gap-xs overflow-auto">
+          {liveJobs.slice(0, 6).map((job) => (
+            <li
+              key={job.id}
+              className="flex items-center justify-between gap-sm font-mono text-mono-sm text-text-muted"
+            >
+              <span className="truncate text-text-primary">{job.filename}</span>
+              <span className="shrink-0 tabular-nums">
+                {job.status === "error" && job.error
+                  ? `error · ${job.error}`
+                  : `${job.status} · ${formatBytes(queue.uploadedBytesByFile[job.id] ?? job.uploadedBytes)}`}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </aside>
+    <aside
+      aria-label="Active upload queue"
+      className="pointer-events-auto fixed right-4 bottom-16 z-40 hidden w-[500px] max-w-[calc(100vw-2rem)] flex-col gap-sm rounded-card border border-border-subtle bg-surface-elevated/95 p-md shadow-lg backdrop-blur-md md:flex md:right-6 md:bottom-16 md:gap-md md:p-lg"
     >
       <div className="flex items-center justify-between gap-md">
         <div className="flex min-w-0 items-center gap-sm">
@@ -226,5 +302,6 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
         </span>
       </div>
     </aside>
+    </>
   );
 }
