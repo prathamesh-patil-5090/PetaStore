@@ -475,6 +475,14 @@ export function getFramedPipelineError(mediaId: string) {
   return framedPipelineErrors.get(mediaId)?.message ?? null;
 }
 
+export function getMediaTransferStats(mediaId: string) {
+  return blobProgressState.get(mediaId) ?? null;
+}
+
+export function isFramedPipelineActive(mediaId: string) {
+  return framedPipelines.has(mediaId);
+}
+
 export async function ensureFramedPipeline(item: VaultMediaItem) {
   if (!isFramedEncryption(item) || item.privacyMode === "public") {
     return;
@@ -606,6 +614,9 @@ export async function decryptShard(
         client,
         vault,
         shard.tgMessageId || item.tgMessageId || 0,
+        (received, total) => {
+          emitBlobProgress(item.id, received, item.sizeBytes || total);
+        },
       );
       shardCache.set(cacheKey, bytes);
       return bytes;
@@ -622,6 +633,9 @@ export async function decryptShard(
       client,
       vault,
       shard.tgMessageId,
+      (received, total) => {
+        emitBlobProgress(item.id, received, item.sizeBytes || total);
+      },
     );
     const plaintext = await decryptBytes(fek, {
       iv: ivFromBase64(shard.iv),

@@ -11,6 +11,8 @@ import {
   ensureFramedPipeline,
   getCachedDecryptedBlob,
   getFramedPipelineError,
+  getMediaTransferStats,
+  isFramedPipelineActive,
   subscribeMediaTransfer,
   type MediaTransferStats,
 } from "@/lib/media/decrypt";
@@ -19,27 +21,54 @@ import { reframeLegacyPrivateVideo } from "@/lib/media/reframe";
 import { ensureServiceWorkerControl } from "@/lib/media/stream-bridge";
 import { fetchVaultMediaItem } from "@/lib/media/filenames";
 import { rebuildTelegramClient } from "@/lib/telegram/client";
-import { formatBytes } from "@/lib/upload/format";
+import { formatBytes, formatSpeed } from "@/lib/upload/format";
 import {
   DOWNLOAD_WORKERS,
   V1_DOWNLOAD_WORKERS,
 } from "@/lib/upload/constants";
+import type { PrivacyProgress } from "@/lib/media/privacy";
 import type { GalleryMediaItem } from "@/lib/media/types";
 
 type MediaLightboxProps = {
   item: GalleryMediaItem | null;
   telegramUserId: string | null;
   busy: boolean;
+  privacyProgress?: PrivacyProgress | null;
   onClose: () => void;
   onTogglePrivacy: (item: GalleryMediaItem) => void;
   onDelete: (item: GalleryMediaItem) => void;
   readOnly?: boolean;
 };
 
+function privacyActionLabel(
+  busy: boolean,
+  privacyMode: GalleryMediaItem["privacyMode"],
+  progress: PrivacyProgress | null | undefined,
+) {
+  if (!busy) {
+    return privacyMode === "private"
+      ? "Make public on Telegram"
+      : "Move back to private vault";
+  }
+  if (!progress) {
+    return "Starting…";
+  }
+  const phase =
+    progress.phase === "downloading"
+      ? "Downloading"
+      : progress.phase === "decrypting"
+        ? "Decrypting"
+        : progress.phase === "uploading"
+          ? "Uploading"
+          : "Saving";
+  return `${phase} ${progress.percent}%`;
+}
+
 function MediaLightboxInner({
   item,
   telegramUserId,
   busy,
+  privacyProgress = null,
   onClose,
   onTogglePrivacy,
   onDelete,
@@ -50,6 +79,7 @@ function MediaLightboxInner({
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [videoError, setVideoError] = useState<string | null>(null);
   const [videoLoading, setVideoLoading] = useState(item.isVideo);
+  const [panel, setPanel] = useState<"preview" | "progress">("preview");
   const [retryNonce, setRetryNonce] = useState(0);
   const [transfer, setTransfer] = useState<MediaTransferStats>({
     downloadedBytes: 0,
@@ -60,27 +90,17 @@ function MediaLightboxInner({
   });
   const mimeType = mediaMimeType(item.mimeType, item.filename) || "video/mp4";
   const streamUrl = `/stream/${item.id}`;
-  const downloadedMB = (transfer.downloadedBytes / (1024 * 1024)).toFixed(1);
-  const decryptedMB = (transfer.decryptedBytes / (1024 * 1024)).toFixed(1);
-  const totalMB = (
-    (transfer.totalBytes || item.sizeBytes) /
-    (1024 * 1024)
-  ).toFixed(1);
-  const speedMBs = (transfer.bytesPerSecond / (1024 * 1024)).toFixed(1);
+  const totalBytes = transfer.totalBytes || item.sizeBytes;
   const videoPercent =
-    transfer.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round((transfer.decryptedBytes / transfer.totalBytes) * 100),
-        )
+    totalBytes > 0
+      ? Math.min(100, Math.round((transfer.decryptedBytes / totalBytes) * 100))
       : 0;
   const downloadPercent =
-    transfer.totalBytes > 0
-      ? Math.min(
-          100,
-          Math.round((transfer.downloadedBytes / transfer.totalBytes) * 100),
-        )
+    totalBytes > 0
+      ? Math.min(100, Math.round((transfer.downloadedBytes / totalBytes) * 100))
       : 0;
+  const transferComplete =
+    totalBytes > 0 && transfer.decryptedBytes >= totalBytes;
 
   useEffect(() => {
     if (!item.isVideo) {
@@ -107,7 +127,16 @@ function MediaLightboxInner({
         const encryptionVersion =
           payload.item.encryptionVersion ?? item.encryptionVersion ?? 1;
         if (encryptionVersion >= 2) {
-          beginMediaTransfer(item.id, payload.item.sizeBytes, DOWNLOAD_WORKERS);
+          const existing = getMediaTransferStats(item.id);
+          if (
+            !isFramedPipelineActive(item.id) ||
+            !existing ||
+            (existing.downloadedBytes <= 0 && existing.decryptedBytes <= 0)
+          ) {
+            beginMediaTransfer(item.id, payload.item.sizeBytes, DOWNLOAD_WORKERS);
+          } else {
+            setTransfer(existing);
+          }
           void ensureFramedPipeline(payload.item).catch((error) => {
             if (!cancelled) {
               setVideoError(formatPlaybackError(error));
@@ -171,6 +200,7 @@ function MediaLightboxInner({
     setVideoUrl(null);
     setVideoError(null);
     setVideoLoading(true);
+    setPanel("preview");
     setTransfer({
       downloadedBytes: 0,
       decryptedBytes: 0,
@@ -211,64 +241,103 @@ function MediaLightboxInner({
           </button>
         </div>
         {item.isVideo ? (
-          <div className="relative">
-            {videoUrl ? (
-              <video
-                key={videoUrl}
-                controls
-                playsInline
-                preload="metadata"
-                className={`max-h-[70vh] w-full rounded-card bg-canvas ${videoLoading ? "invisible absolute inset-0" : ""}`}
-                onLoadedData={() => setVideoLoading(false)}
-                onCanPlay={() => setVideoLoading(false)}
-                onError={() => {
-                  setVideoError(
-                    getFramedPipelineError(item.id) ?? "Could not open this video.",
-                  );
-                  setVideoLoading(false);
-                }}
-              >
-                <source src={videoUrl} type={mimeType} />
-              </video>
-            ) : null}
-            {videoLoading || videoError || !videoUrl ? (
-              <div className="flex min-h-[240px] flex-col items-center justify-center gap-md rounded-card bg-canvas px-lg text-center font-mono text-mono-sm text-text-muted">
-                {videoError ? (
-                  <>
-                    <p className="max-w-[28rem] text-error">{videoError}</p>
-                    <button
-                      type="button"
-                      onClick={retryPlayback}
-                      className="rounded-button bg-primary px-lg py-sm font-label text-label-lg text-on-primary"
-                    >
-                      Retry
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <p>
-                      Downloaded: {downloadedMB} / {totalMB} MB ({speedMBs} MB/s •{" "}
-                      {transfer.workers} workers)
-                    </p>
-                    <p>
-                      Decrypted: {decryptedMB} / {totalMB} MB ({videoPercent}%)
-                    </p>
-                    <div className="h-2 w-full max-w-[28rem] overflow-hidden rounded-full bg-border-subtle">
-                      <div
-                        className="h-full rounded-full bg-primary transition-[width] duration-200"
-                        style={{
-                          width: `${Math.max(
-                            videoPercent,
-                            downloadPercent,
-                            transfer.downloadedBytes > 0 ? 2 : 0,
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </>
+          <div className="flex flex-col gap-sm">
+            {videoError ? null : (
+              <div className="flex flex-wrap items-center justify-between gap-sm">
+                <div
+                  className="inline-flex rounded-button border border-border-subtle p-xs"
+                  role="tablist"
+                  aria-label="Video viewer panels"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={panel === "preview"}
+                    onClick={() => setPanel("preview")}
+                    className={`rounded-button px-md py-xs font-label text-label-md ${
+                      panel === "preview"
+                        ? "bg-primary text-on-primary"
+                        : "text-text-muted hover:text-text-primary"
+                    }`}
+                  >
+                    Preview
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={panel === "progress"}
+                    onClick={() => setPanel("progress")}
+                    className={`rounded-button px-md py-xs font-label text-label-md ${
+                      panel === "progress"
+                        ? "bg-primary text-on-primary"
+                        : "text-text-muted hover:text-text-primary"
+                    }`}
+                  >
+                    Progress
+                  </button>
+                </div>
+                {transferComplete ? null : (
+                  <p className="font-mono text-mono-sm text-text-muted">
+                    Downloaded {downloadPercent}% · Decrypted {videoPercent}%
+                  </p>
                 )}
               </div>
-            ) : null}
+            )}
+            <div className="relative">
+              {videoUrl && !videoError ? (
+                <video
+                  key={videoUrl}
+                  controls
+                  playsInline
+                  preload="auto"
+                  poster={item.previewUrl ?? undefined}
+                  className="max-h-[70vh] w-full rounded-card bg-canvas"
+                  onLoadedData={() => setVideoLoading(false)}
+                  onCanPlay={() => setVideoLoading(false)}
+                  onError={() => {
+                    setVideoError(
+                      getFramedPipelineError(item.id) ?? "Could not open this video.",
+                    );
+                    setVideoLoading(false);
+                  }}
+                >
+                  <source src={videoUrl} type={mimeType} />
+                </video>
+              ) : null}
+              {videoError ? (
+                <div className="flex min-h-[240px] flex-col items-center justify-center gap-md rounded-card bg-canvas px-lg text-center font-mono text-mono-sm text-text-muted">
+                  <p className="max-w-[28rem] text-error">{videoError}</p>
+                  <button
+                    type="button"
+                    onClick={retryPlayback}
+                    className="rounded-button bg-primary px-lg py-sm font-label text-label-lg text-on-primary"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : panel === "progress" ? (
+                <div className="absolute inset-0 z-10 flex min-h-[240px] flex-col items-center justify-center gap-md rounded-card bg-canvas px-lg text-center font-mono text-mono-sm text-text-muted">
+                  <TransferProgress
+                    transfer={transfer}
+                    totalBytes={totalBytes}
+                    downloadPercent={downloadPercent}
+                    decryptPercent={videoPercent}
+                  />
+                </div>
+              ) : !videoUrl ? (
+                <div className="flex min-h-[240px] flex-col items-center justify-center gap-md rounded-card bg-canvas px-lg text-center font-mono text-mono-sm text-text-muted">
+                  <p>Preparing preview…</p>
+                  <p>
+                    Downloaded {formatBytes(transfer.downloadedBytes)} /{" "}
+                    {formatBytes(totalBytes)}
+                  </p>
+                </div>
+              ) : videoLoading ? (
+                <p className="pointer-events-none absolute inset-x-0 top-md text-center font-mono text-mono-sm text-text-muted">
+                  Buffering preview…
+                </p>
+              ) : null}
+            </div>
           </div>
         ) : (
           // eslint-disable-next-line @next/next/no-img-element
@@ -286,11 +355,7 @@ function MediaLightboxInner({
             onClick={() => onTogglePrivacy(item)}
             className="rounded-button bg-primary px-lg py-sm font-label text-label-lg text-on-primary disabled:opacity-50"
           >
-            {busy
-              ? "Working…"
-              : item.privacyMode === "private"
-                ? "Make public on Telegram"
-                : "Move back to private vault"}
+            {privacyActionLabel(busy, item.privacyMode, privacyProgress)}
           </button>
           <button
             type="button"
@@ -302,6 +367,65 @@ function MediaLightboxInner({
           </button>
         </div>
         )}
+        {busy && privacyProgress ? (
+          <div className="grid gap-xs">
+            <p className="font-mono text-mono-sm text-text-muted tabular-nums">
+              {privacyActionLabel(true, item.privacyMode, privacyProgress)} ·{" "}
+              {formatBytes(privacyProgress.currentBytes)} /{" "}
+              {formatBytes(privacyProgress.totalBytes)}
+            </p>
+            <div className="h-1.5 overflow-hidden rounded-full bg-border-subtle">
+              <div
+                className="h-full rounded-full bg-primary transition-[width] duration-200"
+                style={{ width: `${Math.max(privacyProgress.percent, 2)}%` }}
+              />
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function TransferProgress({
+  transfer,
+  totalBytes,
+  downloadPercent,
+  decryptPercent,
+  compact = false,
+}: {
+  transfer: MediaTransferStats;
+  totalBytes: number;
+  downloadPercent: number;
+  decryptPercent: number;
+  compact?: boolean;
+}) {
+  return (
+    <div className={`flex w-full flex-col ${compact ? "gap-xs" : "max-w-[28rem] gap-md"}`}>
+      <p>
+        Downloaded: {formatBytes(transfer.downloadedBytes)} / {formatBytes(totalBytes)}{" "}
+        ({downloadPercent}% • {formatSpeed(transfer.bytesPerSecond)} • {transfer.workers}{" "}
+        workers)
+      </p>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-border-subtle">
+        <div
+          className="h-full rounded-full bg-sky-blue transition-[width] duration-200"
+          style={{
+            width: `${Math.max(downloadPercent, transfer.downloadedBytes > 0 ? 2 : 0)}%`,
+          }}
+        />
+      </div>
+      <p>
+        Decrypted: {formatBytes(transfer.decryptedBytes)} / {formatBytes(totalBytes)}{" "}
+        ({decryptPercent}%)
+      </p>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-border-subtle">
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-200"
+          style={{
+            width: `${Math.max(decryptPercent, transfer.decryptedBytes > 0 ? 2 : 0)}%`,
+          }}
+        />
       </div>
     </div>
   );

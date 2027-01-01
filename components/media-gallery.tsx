@@ -7,6 +7,7 @@ import { MaterialIcon } from "@/components/material-icon";
 import { formatBytes } from "@/lib/upload/format";
 import { buildJustifiedRows } from "@/lib/media/gallery";
 import { formatMediaDate, type GalleryLayout } from "@/lib/media/pagination";
+import type { PrivacyProgress } from "@/lib/media/privacy";
 import {
   TOUCH_HOLD_MOVE_PX,
   TOUCH_HOLD_MS,
@@ -17,6 +18,7 @@ type MediaGalleryProps = {
   items: GalleryMediaItem[];
   layout: GalleryLayout;
   busyId: string | null;
+  privacyProgress?: PrivacyProgress | null;
   selectedIds: Set<string>;
   isSelectionMode: boolean;
   onOpen: (item: GalleryMediaItem) => void;
@@ -27,6 +29,45 @@ type MediaGalleryProps = {
   onTouchTap: (item: GalleryMediaItem) => void;
   readOnly?: boolean;
 };
+
+function privacyPhaseLabel(progress: PrivacyProgress | null | undefined) {
+  if (!progress) {
+    return "Starting…";
+  }
+  const phase =
+    progress.phase === "downloading"
+      ? "Downloading"
+      : progress.phase === "decrypting"
+        ? "Decrypting"
+        : progress.phase === "uploading"
+          ? "Uploading"
+          : "Saving";
+  return `${phase} ${progress.percent}%`;
+}
+
+function PrivacyProgressMeter({
+  progress,
+}: {
+  progress: PrivacyProgress | null | undefined;
+}) {
+  const percent = progress?.percent ?? 0;
+  return (
+    <div className="mt-xs grid gap-xs">
+      <p className="font-mono text-mono-sm text-text-muted tabular-nums">
+        {privacyPhaseLabel(progress)}
+        {progress
+          ? ` · ${formatBytes(progress.currentBytes)} / ${formatBytes(progress.totalBytes)}`
+          : ""}
+      </p>
+      <div className="h-1.5 overflow-hidden rounded-full bg-border-subtle">
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-200"
+          style={{ width: `${Math.max(percent, progress ? 2 : 0)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
 
 function PrivacyBadge({ item }: { item: GalleryMediaItem }) {
   if (item.visibility === "aes-256") {
@@ -90,6 +131,7 @@ export function MediaGallery({
   items,
   layout,
   busyId,
+  privacyProgress = null,
   selectedIds = new Set<string>(),
   isSelectionMode = false,
   onOpen,
@@ -313,6 +355,13 @@ export function MediaGallery({
                       {item.isVideo ? "Video" : "Photo"} · {formatBytes(item.sizeBytes)} ·{" "}
                       {formatMediaDate(item.createdAt)}
                     </p>
+                    {busyId === item.id ? (
+                      <PrivacyProgressMeter
+                        progress={
+                          privacyProgress?.mediaId === item.id ? privacyProgress : null
+                        }
+                      />
+                    ) : null}
                   </div>
                   <div className="hidden shrink-0 md:block">
                     <PrivacyBadge item={item} />
@@ -330,7 +379,11 @@ export function MediaGallery({
                       className="rounded-button border border-border-subtle px-sm py-xs font-label text-label-sm text-text-muted hover:border-electric-indigo hover:text-text-primary disabled:opacity-50"
                     >
                       {busyId === item.id
-                        ? "Working…"
+                        ? privacyPhaseLabel(
+                            privacyProgress?.mediaId === item.id
+                              ? privacyProgress
+                              : null,
+                          )
                         : item.privacyMode === "private"
                           ? "Make public"
                           : "Make private"}
@@ -440,7 +493,11 @@ export function MediaGallery({
                           className="rounded-button border border-border-subtle px-sm py-xs font-label text-label-sm text-text-muted hover:border-electric-indigo hover:text-text-primary disabled:opacity-50"
                         >
                           {busyId === item.id
-                            ? "Working…"
+                            ? privacyPhaseLabel(
+                                privacyProgress?.mediaId === item.id
+                                  ? privacyProgress
+                                  : null,
+                              )
                             : item.privacyMode === "private"
                               ? "Make public"
                               : "Make private"}
@@ -460,6 +517,15 @@ export function MediaGallery({
                         </button>
                       </div>
                       )}
+                      {busyId === item.id ? (
+                        <PrivacyProgressMeter
+                          progress={
+                            privacyProgress?.mediaId === item.id
+                              ? privacyProgress
+                              : null
+                          }
+                        />
+                      ) : null}
                     </div>
                   </article>
                 );

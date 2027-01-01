@@ -41,7 +41,7 @@ import {
   totalPagesFor,
   type GalleryLayout,
 } from "@/lib/media/pagination";
-import { toggleMediaPrivacy } from "@/lib/media/privacy";
+import { toggleMediaPrivacy, type PrivacyProgress } from "@/lib/media/privacy";
 import {
   isTypingTarget,
   moveSelectedIndex,
@@ -160,6 +160,9 @@ export function VaultWorkspace({
   const [shareLinks, setShareLinks] = useState<Array<{ id: string; albumId: string }>>([]);
   const [activeItem, setActiveItem] = useState<GalleryMediaItem | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [privacyProgress, setPrivacyProgress] = useState<PrivacyProgress | null>(
+    null,
+  );
   const [batchBusy, setBatchBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -639,9 +642,14 @@ export function VaultWorkspace({
       return;
     }
     setBusyId(item.id);
+    setPrivacyProgress(null);
     setActionError(null);
     try {
-      const updated = await toggleMediaPrivacy(item.id, telegramUserId);
+      const updated = await toggleMediaPrivacy(
+        item.id,
+        telegramUserId,
+        setPrivacyProgress,
+      );
       rememberMediaMetadata(updated);
       setRecords((current) =>
         current.map((entry) => (entry.id === item.id ? updated : entry)),
@@ -655,6 +663,7 @@ export function VaultWorkspace({
       setActionError(error instanceof Error ? error.message : "Could not change visibility.");
     } finally {
       setBusyId(null);
+      setPrivacyProgress(null);
     }
   }
 
@@ -673,7 +682,13 @@ export function VaultWorkspace({
         if (!shouldToggle) {
           continue;
         }
-        const updated = await toggleMediaPrivacy(item.id, telegramUserId);
+        setBusyId(item.id);
+        setPrivacyProgress(null);
+        const updated = await toggleMediaPrivacy(
+          item.id,
+          telegramUserId,
+          setPrivacyProgress,
+        );
         rememberMediaMetadata(updated);
         setRecords((current) =>
           current.map((entry) => (entry.id === item.id ? updated : entry)),
@@ -683,6 +698,8 @@ export function VaultWorkspace({
       setActionError(error instanceof Error ? error.message : "Could not change visibility.");
     } finally {
       setBatchBusy(false);
+      setBusyId(null);
+      setPrivacyProgress(null);
     }
   }
 
@@ -932,6 +949,7 @@ export function VaultWorkspace({
                     items={pageItems}
                     layout={layout}
                     busyId={busyId}
+                    privacyProgress={privacyProgress}
                     selectedIds={selectedIds}
                     isSelectionMode={isSelectionMode}
                     onOpen={setActiveItem}
@@ -1034,6 +1052,13 @@ export function VaultWorkspace({
         selectedCount={selectedIds.size}
         totalCount={visibleItems.length}
         busy={batchBusy}
+        progressLabel={
+          privacyProgress
+            ? `${privacyProgress.phase === "downloading" ? "Downloading" : privacyProgress.phase === "decrypting" ? "Decrypting" : privacyProgress.phase === "uploading" ? "Uploading" : "Saving"} ${privacyProgress.percent}%`
+            : batchBusy
+              ? "Starting…"
+              : null
+        }
         privacyAction={privacyAction}
         onSelectAll={() => {
           setSelectedIdsState(new Set(visibleIds));
@@ -1050,6 +1075,9 @@ export function VaultWorkspace({
         item={lightboxItem}
         telegramUserId={telegramUserId}
         busy={busyId === lightboxItem?.id || batchBusy}
+        privacyProgress={
+          privacyProgress?.mediaId === lightboxItem?.id ? privacyProgress : null
+        }
         onClose={() => setActiveItem(null)}
         onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
         onDelete={(item) => requestDelete([item.id])}

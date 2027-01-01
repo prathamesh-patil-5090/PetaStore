@@ -6,6 +6,7 @@ type GallerySelectionBarProps = {
   selectedCount: number;
   totalCount: number;
   busy: boolean;
+  progressLabel?: string | null;
   privacyAction: "public" | "private";
   onSelectAll: () => void;
   onTogglePrivacy: () => void;
@@ -19,6 +20,7 @@ export function GallerySelectionBar({
   selectedCount,
   totalCount,
   busy,
+  progressLabel = null,
   privacyAction,
   onSelectAll,
   onTogglePrivacy,
@@ -51,7 +53,11 @@ export function GallerySelectionBar({
           onClick={onTogglePrivacy}
           className="rounded-button border border-border-subtle px-md py-xs font-label text-label-sm text-text-primary hover:border-electric-indigo disabled:opacity-50"
         >
-          {privacyAction === "public" ? "Make public" : "Make private"}
+          {busy && progressLabel
+            ? progressLabel
+            : privacyAction === "public"
+              ? "Make public"
+              : "Make private"}
         </button>
         <button
           type="button"

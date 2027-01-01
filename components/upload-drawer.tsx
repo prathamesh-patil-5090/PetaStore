@@ -13,7 +13,6 @@ type UploadDrawerProps = {
 };
 
 const LIVE_STATUSES = [
-  "queued",
   "preparing",
   "encrypting",
   "uploading",
@@ -54,7 +53,7 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
     LIVE_STATUSES.includes(job.status as (typeof LIVE_STATUSES)[number]),
   );
   const queueIdle = queuedFiles.length === 0 && activeFiles.length === 0;
-  const liveJobs = [...queuedFiles, ...activeFiles];
+  const liveJobs = [...activeFiles, ...queuedFiles];
   const sessionStart = liveJobs.reduce(
     (min, job) => Math.min(min, job.createdAt),
     Number.POSITIVE_INFINITY,
@@ -200,7 +199,7 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
 
       {activeFiles.length > 0 || queuedFiles.length > 0 ? (
         <ul className="flex max-h-36 flex-col gap-xs overflow-auto">
-          {[...activeFiles, ...queuedFiles].slice(0, 8).map((job) => (
+          {liveJobs.slice(0, 8).map((job) => (
             <li
               key={job.id}
               className="flex items-center justify-between gap-sm font-mono text-mono-sm text-text-muted"
