@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect, useRef, useSyncExternalStore } from "react";
+
 import { MaterialIcon } from "@/components/material-icon";
 import { cancelUploadQueue, setUploadQueuePaused } from "@/lib/upload/controller";
 import { PARALLEL_FILE_UPLOADS, UPLOAD_WORKERS } from "@/lib/upload/constants";
@@ -10,12 +12,46 @@ type UploadDrawerProps = {
   queue: UploadQueueSnapshot;
 };
 
+const LIVE_STATUSES = [
+  "queued",
+  "preparing",
+  "encrypting",
+  "uploading",
+  "saving",
+  "paused",
+  "error",
+] as const;
+
+const HIDDEN_KEY = "petastore-upload-queue-hidden";
+const HIDDEN_EVENT = "petastore-upload-queue-hidden";
+
+function subscribeQueueHidden(onStoreChange: () => void) {
+  window.addEventListener(HIDDEN_EVENT, onStoreChange);
+  window.addEventListener("storage", onStoreChange);
+  return () => {
+    window.removeEventListener(HIDDEN_EVENT, onStoreChange);
+    window.removeEventListener("storage", onStoreChange);
+  };
+}
+
+function readQueueOpen() {
+  return localStorage.getItem(HIDDEN_KEY) === "0";
+}
+
+function writeQueueOpen(open: boolean) {
+  localStorage.setItem(HIDDEN_KEY, open ? "0" : "1");
+  window.dispatchEvent(new Event(HIDDEN_EVENT));
+}
+
 export function UploadDrawer({ queue }: UploadDrawerProps) {
+  const open = useSyncExternalStore(subscribeQueueHidden, readQueueOpen, () => false);
+  const seenJobIdsRef = useRef<Set<string>>(new Set());
+  const primedRef = useRef(false);
+  const mountedAtRef = useRef(0);
+
   const queuedFiles = queue.jobs.filter((job) => job.status === "queued");
   const activeFiles = queue.jobs.filter((job) =>
-    ["preparing", "encrypting", "uploading", "saving", "paused", "error"].includes(
-      job.status,
-    ),
+    LIVE_STATUSES.includes(job.status as (typeof LIVE_STATUSES)[number]),
   );
   const queueIdle = queuedFiles.length === 0 && activeFiles.length === 0;
   const liveJobs = [...queuedFiles, ...activeFiles];
@@ -52,10 +88,57 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
   const queuePaused = queue.paused;
   const telemetry = `${doneCount}/${totalCount} files • ${uploadedMB} / ${totalMB} MB • ${speedMBs} MB/s`;
 
+  useEffect(() => {
+    if (mountedAtRef.current === 0) {
+      mountedAtRef.current = Date.now();
+    }
+    const jobIds = queue.jobs.map((job) => job.id);
+    if (!primedRef.current) {
+      seenJobIdsRef.current = new Set(jobIds);
+      primedRef.current = true;
+      return;
+    }
+
+    const hasNewUpload = queue.jobs.some(
+      (job) =>
+        !seenJobIdsRef.current.has(job.id) &&
+        job.createdAt >= mountedAtRef.current - 1000,
+    );
+    seenJobIdsRef.current = new Set(jobIds);
+    if (hasNewUpload) {
+      writeQueueOpen(true);
+    }
+  }, [queue.jobs]);
+
+  function hideQueue() {
+    writeQueueOpen(false);
+  }
+
+  function showQueue() {
+    writeQueueOpen(true);
+  }
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        aria-label="Show upload queue"
+        onClick={showQueue}
+        className="pointer-events-auto fixed right-14 bottom-4 z-40 inline-flex items-center gap-sm rounded-card border border-border-subtle bg-surface-elevated/95 px-md py-sm font-mono text-mono-sm text-text-primary shadow-lg backdrop-blur-md md:right-16 md:bottom-4"
+      >
+        <span
+          className={`h-2 w-2 shrink-0 rounded-full ${queueIdle ? "bg-text-muted" : "bg-electric-indigo"}`}
+          aria-hidden="true"
+        />
+        {queueIdle ? "Upload queue" : telemetry}
+      </button>
+    );
+  }
+
   return (
     <aside
       aria-label="Active upload queue"
-      className="fixed right-4 bottom-4 z-40 flex w-[500px] max-w-[calc(100vw-2rem)] flex-col gap-sm rounded-card border border-border-subtle bg-surface-elevated p-md md:right-16 md:bottom-6 md:gap-md md:p-lg"
+      className="pointer-events-auto fixed right-4 bottom-16 z-40 flex w-[500px] max-w-[calc(100vw-2rem)] flex-col gap-sm rounded-card border border-border-subtle bg-surface-elevated/95 p-md shadow-lg backdrop-blur-md md:right-6 md:bottom-16 md:gap-md md:p-lg"
     >
       <div className="flex items-center justify-between gap-md">
         <div className="flex min-w-0 items-center gap-sm">
@@ -87,7 +170,16 @@ export function UploadDrawer({ queue }: UploadDrawerProps) {
             onClick={() => void cancelUploadQueue()}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-button border border-border-subtle bg-surface-hover text-text-primary transition-colors duration-120 ease-out hover:border-error hover:text-error disabled:opacity-40"
           >
-            <MaterialIcon name="close" size={16} />
+            <MaterialIcon name="stop" size={16} />
+          </button>
+          <button
+            type="button"
+            aria-label="Hide upload queue"
+            onClick={hideQueue}
+            className="inline-flex h-7 items-center gap-1 rounded-button border border-border-subtle bg-surface-hover px-sm text-text-primary transition-colors duration-120 ease-out hover:border-electric-indigo"
+          >
+            <MaterialIcon name="visibility_off" size={16} />
+            <span className="font-label text-label-sm">Hide</span>
           </button>
         </div>
       </div>

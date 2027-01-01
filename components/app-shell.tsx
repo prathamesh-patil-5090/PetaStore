@@ -9,18 +9,22 @@ import {
   type VaultPassphraseMode,
 } from "@/components/vault-passphrase-modal";
 import { VaultWorkspace } from "@/components/vault-workspace";
+import { logoutVaultSession } from "@/lib/auth/logout";
 import {
   loadTelegramFormDefaults,
   requireSignedInMaster,
   saveTelegramDraft,
-  signOutMaster,
 } from "@/lib/auth/master";
-import { getStoredVault, type StoredVault } from "@/lib/db";
 import {
-  lockTelegramSession,
-  restoreTelegramClient,
-  type TelegramCredentials,
-} from "@/lib/telegram/client";
+  syncTelegramSessionBackup,
+  type TelegramSessionBackup,
+} from "@/lib/auth/telegram-session-backup";
+import { getStoredVault, type StoredVault } from "@/lib/db";
+import { type TelegramCredentials } from "@/lib/telegram/client";
+import {
+  restoreMasterTelegram,
+  unlockMasterTelegramBackup,
+} from "@/lib/telegram/master-restore";
 import { getTelegramErrorMessage } from "@/lib/telegram/errors";
 import { ensurePetaStoreVault } from "@/lib/telegram/vault";
 import type { GramJsClient } from "@/lib/telegram/gramjs";
@@ -36,8 +40,7 @@ import {
   unlockVaultWithPassphrase,
   type VaultIdentityReady,
 } from "@/lib/upload/identity";
-import { clearMediaCaches } from "@/lib/media/decrypt";
-import { forgetMediaMetadata, registerStreamBridge } from "@/lib/media/stream-bridge";
+import { registerStreamBridge } from "@/lib/media/stream-bridge";
 
 type Status = "booting" | "signed-out" | "ready" | "error";
 
@@ -53,6 +56,7 @@ export function AppShell() {
   const [error, setError] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState("Restoring encrypted session…");
   const [masterEmail, setMasterEmail] = useState<string | null>(null);
+  const [credentialsSaved, setCredentialsSaved] = useState(false);
   const [savedApiId, setSavedApiId] = useState("");
   const [savedApiHash, setSavedApiHash] = useState("");
   const [savedPhone, setSavedPhone] = useState("");
@@ -60,6 +64,8 @@ export function AppShell() {
   const [pendingCredentials, setPendingCredentials] =
     useState<TelegramCredentials | null>(null);
   const [pendingVault, setPendingVault] = useState<StoredVault | null>(null);
+  const [pendingBackup, setPendingBackup] =
+    useState<TelegramSessionBackup | null>(null);
   const [passphraseMode, setPassphraseMode] =
     useState<VaultPassphraseMode | null>(null);
   const [passphraseBusy, setPassphraseBusy] = useState(false);
@@ -76,7 +82,11 @@ export function AppShell() {
     setPendingClient(null);
     setPendingCredentials(null);
     setPendingVault(null);
+    setPendingBackup(null);
     setPassphraseMode(null);
+    void syncTelegramSessionBackup().catch(() => {
+      // The vault can still open if the encrypted backup upload fails.
+    });
     setPassphraseError(null);
     startUploadWorker();
     void registerUploadServiceWorker();
@@ -115,21 +125,45 @@ export function AppShell() {
   }
 
   async function handlePassphraseSubmit(passphrase: string) {
-    if (!pendingClient || !pendingCredentials || !pendingVault || !passphraseMode) {
+    if (!passphraseMode) {
       return;
     }
     setPassphraseBusy(true);
     setPassphraseError(null);
     try {
+      if (pendingBackup) {
+        setBusyLabel("Restoring Telegram from the encrypted backup…");
+        setStatus("booting");
+        const restored = await unlockMasterTelegramBackup(
+          pendingBackup,
+          passphrase,
+        );
+        setPendingBackup(null);
+        setPassphraseMode(null);
+        await bootstrapVault(restored.client, restored.credentials);
+        return;
+      }
+
+      if (!pendingClient || !pendingCredentials || !pendingVault) {
+        return;
+      }
       const ready =
         passphraseMode === "setup"
           ? await completeVaultPassphraseSetup(pendingClient, passphrase)
           : await unlockVaultWithPassphrase(pendingClient, passphrase);
       await finishVaultReady(pendingVault, pendingCredentials, ready.identity);
     } catch (err) {
-      setPassphraseError(
-        err instanceof Error ? err.message : "Could not unlock the vault.",
-      );
+      const message =
+        err instanceof Error ? err.message : "Could not unlock the vault.";
+      setStatus("signed-out");
+      if (message.includes("saved Telegram session expired")) {
+        setPendingBackup(null);
+        setPassphraseMode(null);
+        setLoginOpen(true);
+        setError(message);
+        return;
+      }
+      setPassphraseError(message);
     } finally {
       setPassphraseBusy(false);
     }
@@ -152,18 +186,28 @@ export function AppShell() {
         setMasterEmail(master.email);
         const defaults = await loadTelegramFormDefaults(master.email);
         if (defaults) {
+          setCredentialsSaved(true);
           setSavedApiId(defaults.apiId);
           setSavedApiHash(defaults.apiHash);
           setSavedPhone(defaults.phone);
+        } else {
+          setCredentialsSaved(false);
         }
 
-        const restored = await restoreTelegramClient();
+        const restored = await restoreMasterTelegram();
         if (cancelled) {
           return;
         }
-        if (!restored) {
+        if (restored.status === "needs-telegram") {
           setStatus("signed-out");
           setLoginOpen(true);
+          return;
+        }
+        if (restored.status === "needs-passphrase") {
+          setPendingBackup(restored.backup);
+          setPassphraseMode("unlock");
+          setStatus("signed-out");
+          setLoginOpen(false);
           return;
         }
         await bootstrapVault(restored.client, restored.credentials);
@@ -184,12 +228,9 @@ export function AppShell() {
   async function handleLogout() {
     setBusyLabel("Locking vault…");
     setStatus("booting");
-    await lockTelegramSession();
-    await signOutMaster();
+    await logoutVaultSession();
     unregisterStreamBridge?.();
     unregisterStreamBridge = null;
-    clearMediaCaches();
-    forgetMediaMetadata();
     setVault(null);
     setPhone(null);
     setTelegramUserId(null);
@@ -203,8 +244,8 @@ export function AppShell() {
       : status === "error"
         ? error ?? "Could not restore the vault."
         : masterEmail
-          ? `Signed in as ${masterEmail}. Connect Telegram to unlock this vault.`
-          : "Connect Telegram to unlock this vault. Media stays encrypted in the browser.";
+          ? `Signed in as ${masterEmail}. Unlock the vault to restore Telegram.`
+          : "Unlock the vault to restore Telegram. Media stays encrypted in the browser.";
 
   if (status === "booting" && !masterEmail) {
     return (
@@ -239,9 +280,11 @@ export function AppShell() {
         defaultApiHash={savedApiHash}
         defaultPhone={savedPhone}
         description={
-          masterEmail
-            ? `Telegram credentials are saved for ${masterEmail}. They stay encrypted on this device after you lock the vault.`
-            : "PetaStore talks to Telegram over MTProto in this browser. Your API credentials and encrypted session stay on this device."
+          masterEmail && credentialsSaved
+            ? `Telegram credentials are saved for ${masterEmail}. They stay encrypted in this browser after you lock the vault.`
+            : masterEmail
+              ? `Connect Telegram once for ${masterEmail}. Later logins restore the encrypted session after you unlock the vault passphrase.`
+              : "PetaStore talks to Telegram over MTProto in this browser. Your API credentials and encrypted session stay on this device."
         }
         onAuthorized={async ({ client, credentials }) => {
           setStatus("booting");
@@ -252,6 +295,7 @@ export function AppShell() {
                 apiHash: credentials.apiHash,
                 phone: credentials.phone,
               });
+              setCredentialsSaved(true);
             }
             await bootstrapVault(client, credentials);
           } catch (err) {

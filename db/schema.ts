@@ -49,6 +49,25 @@ export const secondaryAccountStatusEnum = pgEnum("secondary_account_status", [
   "revoked",
 ]);
 
+export const masterTelegramSessions = pgTable(
+  "master_telegram_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    masterEmail: text("master_email").notNull(),
+    telegramUserId: text("telegram_user_id").notNull(),
+    encryptedPayload: text("encrypted_payload").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("master_telegram_sessions_email_idx").on(table.masterEmail),
+  ],
+);
+
 export const users = pgTable(
   "users",
   {

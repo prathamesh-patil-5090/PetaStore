@@ -5,7 +5,7 @@ import { listUploadJobs } from "@/lib/db";
 const ASPECT_FALLBACK = 4 / 3;
 const LARGE_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
 
-function toGalleryItem(
+export function toGalleryItem(
   item: VaultMediaItem,
   previewUrl: string | null,
 ): GalleryMediaItem {
@@ -30,13 +30,14 @@ function toGalleryItem(
   };
 }
 
-export function vaultItemsToGallery(items: VaultMediaItem[]): GalleryMediaItem[] {
-  return items.map((item) => toGalleryItem(item, null));
+export function vaultItemsToGallery(
+  items: VaultMediaItem[],
+  previewById: Record<string, string> = {},
+): GalleryMediaItem[] {
+  return items.map((item) => toGalleryItem(item, previewById[item.id] ?? null));
 }
 
-export async function toGalleryItems(
-  items: VaultMediaItem[],
-): Promise<GalleryMediaItem[]> {
+export async function loadUploadPreviewMap() {
   const jobs = await listUploadJobs();
   const previewByName = new Map<string, string>();
   for (const job of jobs) {
@@ -44,20 +45,44 @@ export async function toGalleryItems(
       previewByName.set(job.filename, URL.createObjectURL(job.previewBlob));
     }
   }
+  return previewByName;
+}
 
-  const gallery: GalleryMediaItem[] = [];
+export async function hydrateGalleryPreviews(
+  items: VaultMediaItem[],
+  previewById: Record<string, string>,
+  jobPreviewByName?: Map<string, string>,
+) {
+  const next = { ...previewById };
+  const jobPreviews = jobPreviewByName ?? (await loadUploadPreviewMap());
+
   for (const item of items) {
-    let previewUrl = previewByName.get(item.filename) ?? null;
-    if (!previewUrl) {
-      try {
-        previewUrl = await decryptThumbnail(item);
-      } catch {
-        previewUrl = null;
-      }
+    if (next[item.id]) {
+      continue;
     }
-    gallery.push(toGalleryItem(item, previewUrl));
+    const jobPreview = jobPreviews.get(item.filename) ?? null;
+    if (jobPreview) {
+      next[item.id] = jobPreview;
+      continue;
+    }
+    try {
+      const previewUrl = await decryptThumbnail(item);
+      if (previewUrl) {
+        next[item.id] = previewUrl;
+      }
+    } catch {
+      // Keep the placeholder if a thumbnail cannot be decrypted yet.
+    }
   }
-  return gallery;
+
+  return next;
+}
+
+export async function toGalleryItems(
+  items: VaultMediaItem[],
+): Promise<GalleryMediaItem[]> {
+  const previewById = await hydrateGalleryPreviews(items, {});
+  return vaultItemsToGallery(items, previewById);
 }
 
 export type MasonryRow = {

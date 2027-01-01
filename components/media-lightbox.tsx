@@ -240,7 +240,7 @@ function MediaLightboxInner({
               <div className="flex min-h-[240px] flex-col items-center justify-center gap-md rounded-card bg-canvas px-lg text-center font-mono text-mono-sm text-text-muted">
                 {videoError ? (
                   <>
-                    <p className="max-w-md text-error">{videoError}</p>
+                    <p className="max-w-[28rem] text-error">{videoError}</p>
                     <button
                       type="button"
                       onClick={retryPlayback}
@@ -258,7 +258,7 @@ function MediaLightboxInner({
                     <p>
                       Decrypted: {decryptedMB} / {totalMB} MB ({videoPercent}%)
                     </p>
-                    <div className="h-2 w-full max-w-md overflow-hidden rounded-full bg-border-subtle">
+                    <div className="h-2 w-full max-w-[28rem] overflow-hidden rounded-full bg-border-subtle">
                       <div
                         className="h-full rounded-full bg-primary transition-[width] duration-200"
                         style={{

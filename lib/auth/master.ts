@@ -9,21 +9,14 @@ import {
   credentialsBelongToMaster,
   loadTelegramCredentialsForMaster,
 } from "@/lib/auth/telegram-credentials";
+import { DEFAULT_MASTER_EMAIL, isMasterEmail } from "@/lib/auth/constants";
 
 export {
   credentialsBelongToMaster,
   loadTelegramCredentialsForMaster,
 };
 
-export const DEFAULT_MASTER_EMAIL = "prathampatil7798@gmail.com";
-
-function normalizeEmail(email: string) {
-  return email.trim().toLowerCase();
-}
-
-export function isMasterEmail(email: string | null | undefined) {
-  return Boolean(email && normalizeEmail(email) === DEFAULT_MASTER_EMAIL);
-}
+export { DEFAULT_MASTER_EMAIL, isMasterEmail };
 
 async function readAuthSession() {
   const { authClient } = await import("@/lib/auth/client");

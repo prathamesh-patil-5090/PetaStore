@@ -1,12 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type MouseEvent,
+} from "react";
 
 import { AlbumPickerDialog } from "@/components/album-picker-dialog";
 import { AppSidebar, MobileNavButton } from "@/components/app-sidebar";
 import { DeleteConfirmDialog } from "@/components/delete-confirm-dialog";
+import { GalleryLayoutToggle } from "@/components/gallery-layout-toggle";
+import { GalleryPager } from "@/components/gallery-pager";
 import { GallerySelectionBar } from "@/components/gallery-selection-bar";
 import { MaterialIcon } from "@/components/material-icon";
 import { MediaGallery } from "@/components/media-gallery";
@@ -14,8 +23,24 @@ import { MediaLightbox } from "@/components/media-lightbox";
 import { UploadDrawer } from "@/components/upload-drawer";
 import { createAlbumShareLink, ensureShareAlbum } from "@/lib/access/share";
 import type { StoredVault } from "@/lib/db";
-import { toGalleryItems, vaultItemsToGallery } from "@/lib/media/gallery";
+import {
+  hydrateGalleryPreviews,
+  loadUploadPreviewMap,
+  toGalleryItem,
+  vaultItemsToGallery,
+} from "@/lib/media/gallery";
 import { deleteMediaItems } from "@/lib/media/delete";
+import {
+  clampPage,
+  GALLERY_LAYOUT_KEY,
+  pageForItemIndex,
+  pageSizeForLayout,
+  parseGalleryLayout,
+  parsePageNumber,
+  slicePage,
+  totalPagesFor,
+  type GalleryLayout,
+} from "@/lib/media/pagination";
 import { toggleMediaPrivacy } from "@/lib/media/privacy";
 import {
   isTypingTarget,
@@ -62,6 +87,35 @@ function matchesQuery(item: GalleryMediaItem, query: string) {
   return haystack.includes(query);
 }
 
+function galleryHref(
+  searchParams: { toString(): string },
+  page: number,
+  layout: GalleryLayout,
+) {
+  const params = new URLSearchParams(searchParams.toString());
+  if (page > 1) {
+    params.set("page", String(page));
+  } else {
+    params.delete("page");
+  }
+  if (layout === "list") {
+    params.set("layout", "list");
+  } else {
+    params.delete("layout");
+  }
+  const query = params.toString();
+  return query ? `/?${query}` : "/";
+}
+
+function subscribeGalleryLayout(onStoreChange: () => void) {
+  window.addEventListener("storage", onStoreChange);
+  return () => window.removeEventListener("storage", onStoreChange);
+}
+
+function readStoredGalleryLayout(): GalleryLayout {
+  return parseGalleryLayout(localStorage.getItem(GALLERY_LAYOUT_KEY)) ?? "grid";
+}
+
 export function VaultWorkspace({
   vault,
   phone,
@@ -71,6 +125,7 @@ export function VaultWorkspace({
   onLockVault,
   onConnect,
 }: VaultWorkspaceProps) {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const searchRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -78,6 +133,14 @@ export function VaultWorkspace({
   const nav = parseVaultView(searchParams.get("view"));
   const [filter, setFilter] = useState<VisibilityFilter>("all");
   const [query, setQuery] = useState("");
+  const storedLayout = useSyncExternalStore(
+    subscribeGalleryLayout,
+    readStoredGalleryLayout,
+    () => "grid" as const,
+  );
+  const layout =
+    parseGalleryLayout(searchParams.get("layout")) ?? storedLayout;
+  const urlPage = parsePageNumber(searchParams.get("page"));
   const [queue, setQueue] = useState<UploadQueueSnapshot>({
     jobs: [],
     paused: false,
@@ -85,7 +148,8 @@ export function VaultWorkspace({
     bytesPerSecond: 0,
     uploadedBytesByFile: {},
   });
-  const [media, setMedia] = useState<GalleryMediaItem[]>([]);
+  const [records, setRecords] = useState<VaultMediaItem[]>([]);
+  const [previewById, setPreviewById] = useState<Record<string, string>>({});
   const [albums, setAlbums] = useState<Array<{ id: string; title: string; itemCount: number }>>([]);
   const [shareLinks, setShareLinks] = useState<Array<{ id: string; albumId: string }>>([]);
   const [activeItem, setActiveItem] = useState<GalleryMediaItem | null>(null);
@@ -99,14 +163,22 @@ export function VaultWorkspace({
   const [albumPickerOpen, setAlbumPickerOpen] = useState(false);
   const reloadMediaRef = useRef<(() => Promise<void>) | null>(null);
   const previousActiveUploads = useRef(0);
+  const previewByIdRef = useRef(previewById);
   const selectionStateRef = useRef({
     selectedIds: selectedIdsState,
     anchorId,
     visibleIds: [] as string[],
     lightboxOpen: false,
     modalOpen: false,
+    layout: layout as GalleryLayout,
+    page: urlPage,
+    pageSize: pageSizeForLayout(layout),
   });
 
+  const media = useMemo(
+    () => vaultItemsToGallery(records, previewById),
+    [previewById, records],
+  );
   const galleryItems = useMemo(
     () => (connected && telegramUserId ? media : []),
     [connected, media, telegramUserId],
@@ -127,6 +199,24 @@ export function VaultWorkspace({
     });
   }, [filter, galleryItems, nav, query]);
 
+  const pageSize = pageSizeForLayout(layout);
+  const totalPages = totalPagesFor(visibleItems.length, pageSize);
+  const currentPage =
+    visibleItems.length > 0 ? clampPage(urlPage, totalPages) : urlPage;
+  const pageItems = useMemo(
+    () => slicePage(visibleItems, currentPage, pageSize),
+    [currentPage, pageSize, visibleItems],
+  );
+  const prefetchItems = useMemo(
+    () => slicePage(visibleItems, currentPage + 1, pageSize),
+    [currentPage, pageSize, visibleItems],
+  );
+  const hydrateIdsKey = useMemo(
+    () =>
+      [...pageItems, ...prefetchItems].map((item) => item.id).join(","),
+    [pageItems, prefetchItems],
+  );
+
   const visibleIds = useMemo(
     () => visibleItems.map((item) => item.id),
     [visibleItems],
@@ -146,6 +236,13 @@ export function VaultWorkspace({
   const modalOpen = Boolean(pendingDeleteIds) || albumPickerOpen;
   const resolvedAnchorId =
     anchorId && visibleIds.includes(anchorId) ? anchorId : null;
+  const lightboxItem = activeItem
+    ? galleryItems.find((item) => item.id === activeItem.id) ?? activeItem
+    : null;
+
+  useEffect(() => {
+    previewByIdRef.current = previewById;
+  }, [previewById]);
 
   useEffect(() => {
     selectionStateRef.current = {
@@ -154,8 +251,37 @@ export function VaultWorkspace({
       visibleIds,
       lightboxOpen: Boolean(activeItem),
       modalOpen,
+      layout,
+      page: currentPage,
+      pageSize,
     };
-  }, [activeItem, modalOpen, resolvedAnchorId, selectedIds, visibleIds]);
+  }, [
+    activeItem,
+    currentPage,
+    layout,
+    modalOpen,
+    pageSize,
+    resolvedAnchorId,
+    selectedIds,
+    visibleIds,
+  ]);
+
+  function writeGalleryState(nextPage: number, nextLayout: GalleryLayout) {
+    const clamped = clampPage(
+      nextPage,
+      totalPagesFor(visibleItems.length, pageSizeForLayout(nextLayout)),
+    );
+    router.replace(galleryHref(searchParams, clamped, nextLayout), { scroll: false });
+  }
+
+  function changePage(nextPage: number) {
+    writeGalleryState(nextPage, layout);
+  }
+
+  function changeLayout(nextLayout: GalleryLayout) {
+    localStorage.setItem(GALLERY_LAYOUT_KEY, nextLayout);
+    writeGalleryState(1, nextLayout);
+  }
 
   function clearSelection() {
     setSelectedIdsState(new Set());
@@ -232,12 +358,17 @@ export function VaultWorkspace({
         return;
       }
 
-      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+      const vertical =
+        state.layout === "list" &&
+        (event.key === "ArrowUp" || event.key === "ArrowDown");
+      if (horizontal || vertical) {
         if (state.visibleIds.length === 0) {
           return;
         }
         event.preventDefault();
-        const delta = event.key === "ArrowRight" ? 1 : -1;
+        const delta =
+          event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : -1;
         const currentId =
           state.anchorId ??
           [...state.selectedIds][state.selectedIds.size - 1] ??
@@ -254,6 +385,14 @@ export function VaultWorkspace({
           setSelectedIdsState(new Set([nextId]));
           setAnchorId(nextId);
         }
+        const nextIndex = state.visibleIds.indexOf(nextId);
+        const nextPage = pageForItemIndex(nextIndex, state.pageSize);
+        if (nextPage !== state.page) {
+          router.replace(
+            galleryHref(searchParams, nextPage, state.layout),
+            { scroll: false },
+          );
+        }
         return;
       }
 
@@ -268,7 +407,7 @@ export function VaultWorkspace({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [visibleItems]);
+  }, [router, searchParams, visibleItems]);
 
   useEffect(() => subscribeUploadQueue(setQueue), []);
 
@@ -293,11 +432,16 @@ export function VaultWorkspace({
         rememberMediaMetadata(item);
       }
       if (!cancelled) {
-        setMedia(vaultItemsToGallery(items));
-      }
-      const gallery = await toGalleryItems(items);
-      if (!cancelled) {
-        setMedia(gallery);
+        setRecords(items);
+        setPreviewById((current) => {
+          const next: Record<string, string> = {};
+          for (const item of items) {
+            if (current[item.id]) {
+              next[item.id] = current[item.id];
+            }
+          }
+          return next;
+        });
       }
     }
 
@@ -326,6 +470,43 @@ export function VaultWorkspace({
       unsubscribe();
     };
   }, [connected, telegramUserId]);
+
+  useEffect(() => {
+    if (!connected || !telegramUserId || records.length === 0) {
+      return;
+    }
+
+    const wantedIds = hydrateIdsKey.split(",").filter(Boolean);
+    const wantedRecords = records.filter((item) => wantedIds.includes(item.id));
+    if (wantedRecords.length === 0) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function hydratePage() {
+      const jobPreviews = await loadUploadPreviewMap();
+      const hydrated = await hydrateGalleryPreviews(
+        wantedRecords,
+        previewByIdRef.current,
+        jobPreviews,
+      );
+      if (cancelled) {
+        return;
+      }
+      const changed = wantedRecords.some(
+        (item) => hydrated[item.id] && hydrated[item.id] !== previewByIdRef.current[item.id],
+      );
+      if (changed) {
+        setPreviewById((current) => ({ ...current, ...hydrated }));
+      }
+    }
+
+    void hydratePage();
+    return () => {
+      cancelled = true;
+    };
+  }, [connected, hydrateIdsKey, records, telegramUserId]);
 
   useEffect(() => {
     if (!connected || !telegramUserId) {
@@ -410,7 +591,14 @@ export function VaultWorkspace({
     try {
       const deleted = await deleteMediaItems(pendingDeleteIds, telegramUserId);
       const deletedSet = new Set(deleted);
-      setMedia((current) => current.filter((entry) => !deletedSet.has(entry.id)));
+      setRecords((current) => current.filter((entry) => !deletedSet.has(entry.id)));
+      setPreviewById((current) => {
+        const next = { ...current };
+        for (const id of deletedSet) {
+          delete next[id];
+        }
+        return next;
+      });
       setActiveItem((current) =>
         current && deletedSet.has(current.id) ? null : current,
       );
@@ -438,12 +626,13 @@ export function VaultWorkspace({
     try {
       const updated = await toggleMediaPrivacy(item.id, telegramUserId);
       rememberMediaMetadata(updated);
-      const gallery = await toGalleryItems([updated]);
-      setMedia((current) =>
-        current.map((entry) => (entry.id === item.id ? gallery[0] ?? entry : entry)),
+      setRecords((current) =>
+        current.map((entry) => (entry.id === item.id ? updated : entry)),
       );
       setActiveItem((current) =>
-        current?.id === item.id ? gallery[0] ?? current : current,
+        current?.id === item.id
+          ? toGalleryItem(updated, previewByIdRef.current[item.id] ?? current.previewUrl)
+          : current,
       );
     } catch (error) {
       setActionError(error instanceof Error ? error.message : "Could not change visibility.");
@@ -469,9 +658,8 @@ export function VaultWorkspace({
         }
         const updated = await toggleMediaPrivacy(item.id, telegramUserId);
         rememberMediaMetadata(updated);
-        const gallery = await toGalleryItems([updated]);
-        setMedia((current) =>
-          current.map((entry) => (entry.id === item.id ? gallery[0] ?? entry : entry)),
+        setRecords((current) =>
+          current.map((entry) => (entry.id === item.id ? updated : entry)),
         );
       }
     } catch (error) {
@@ -581,7 +769,10 @@ export function VaultWorkspace({
                 id="vault-search"
                 type="search"
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  changePage(1);
+                }}
                 aria-label="Search encrypted media, tags, or shard hashes"
                 placeholder="Search files, #tags, or 0x hash..."
                 className="w-full rounded-input border border-border-subtle bg-surface-elevated py-sm pr-14 pl-10 text-body-md text-text-primary placeholder:text-text-muted transition-colors duration-120 ease-out focus:border-electric-indigo focus:ring-1 focus:ring-electric-indigo focus:outline-none"
@@ -605,7 +796,10 @@ export function VaultWorkspace({
                     key={value}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setFilter(value)}
+                    onClick={() => {
+                      setFilter(value);
+                      changePage(1);
+                    }}
                     className={`rounded-full px-md py-1.5 font-label text-label-md transition-colors duration-120 ease-out ${
                       active
                         ? "bg-primary text-on-primary"
@@ -665,7 +859,7 @@ export function VaultWorkspace({
           </div>
         </header>
 
-        <main className={`flex flex-1 flex-col gap-lg p-lg md:p-xl ${selectedIds.size > 0 ? "pb-48" : "pb-40 md:pb-28"}`}>
+        <main className={`flex flex-1 flex-col gap-lg p-lg md:p-xl ${selectedIds.size > 0 ? "pb-32" : "pb-24"}`}>
           {!connected ? (
             <div className="rounded-card border border-border-subtle bg-surface-elevated px-lg py-md text-body-md text-text-muted">
               {statusLabel}
@@ -684,27 +878,41 @@ export function VaultWorkspace({
 
           {nav === "all-media" || nav === "large-videos" ? (
             <section className="flex min-h-0 flex-1 flex-col gap-lg">
-              <div className="flex items-baseline justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-md">
                 <h1 className="font-headline text-headline-md text-text-primary">
                   {nav === "large-videos" ? "Large Videos (>2GB)" : "All Media"}
                 </h1>
-                <span className="font-mono text-mono-sm text-text-muted tabular-nums">
-                  {visibleItems.length} items · {nav === "large-videos" ? "sharded" : "AES-256-GCM"}
-                </span>
+                <div className="flex items-center gap-md">
+                  <span className="font-mono text-mono-sm text-text-muted tabular-nums">
+                    {visibleItems.length} items · {nav === "large-videos" ? "sharded" : "AES-256-GCM"}
+                  </span>
+                  <GalleryLayoutToggle layout={layout} onChange={changeLayout} />
+                </div>
               </div>
               {visibleItems.length > 0 ? (
-                <MediaGallery
-                  items={visibleItems}
-                  busyId={busyId}
-                  selectedIds={selectedIds}
-                  isSelectionMode={isSelectionMode}
-                  onOpen={setActiveItem}
-                  onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
-                  onDelete={(item) => requestDelete([item.id])}
-                  onDesktopSelect={handleDesktopSelect}
-                  onTouchHold={handleTouchHold}
-                  onTouchTap={handleTouchTap}
-                />
+                <>
+                  <MediaGallery
+                    key={layout}
+                    items={pageItems}
+                    layout={layout}
+                    busyId={busyId}
+                    selectedIds={selectedIds}
+                    isSelectionMode={isSelectionMode}
+                    onOpen={setActiveItem}
+                    onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
+                    onDelete={(item) => requestDelete([item.id])}
+                    onDesktopSelect={handleDesktopSelect}
+                    onTouchHold={handleTouchHold}
+                    onTouchTap={handleTouchTap}
+                  />
+                  <GalleryPager
+                    page={currentPage}
+                    totalPages={totalPages}
+                    totalItems={visibleItems.length}
+                    pageSize={pageSize}
+                    onPageChange={changePage}
+                  />
+                </>
               ) : (
                 <div className="rounded-card border border-border-subtle bg-surface-elevated p-xl text-body-md text-text-muted">
                   {query.trim() || filter !== "all" || nav === "large-videos"
@@ -777,9 +985,9 @@ export function VaultWorkspace({
         onClear={clearSelection}
       />
       <MediaLightbox
-        item={activeItem}
+        item={lightboxItem}
         telegramUserId={telegramUserId}
-        busy={busyId === activeItem?.id || batchBusy}
+        busy={busyId === lightboxItem?.id || batchBusy}
         onClose={() => setActiveItem(null)}
         onTogglePrivacy={(item) => void handleTogglePrivacy(item)}
         onDelete={(item) => requestDelete([item.id])}

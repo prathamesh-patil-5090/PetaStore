@@ -6,6 +6,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { MaterialIcon } from "@/components/material-icon";
 import { formatBytes } from "@/lib/upload/format";
 import { buildJustifiedRows } from "@/lib/media/gallery";
+import { formatMediaDate, type GalleryLayout } from "@/lib/media/pagination";
 import {
   TOUCH_HOLD_MOVE_PX,
   TOUCH_HOLD_MS,
@@ -14,6 +15,7 @@ import type { GalleryMediaItem } from "@/lib/media/types";
 
 type MediaGalleryProps = {
   items: GalleryMediaItem[];
+  layout: GalleryLayout;
   busyId: string | null;
   selectedIds: Set<string>;
   isSelectionMode: boolean;
@@ -68,8 +70,24 @@ function SelectionMark({
   );
 }
 
+function ListCheckbox({ selected }: { selected: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border ${
+        selected
+          ? "border-electric-indigo bg-electric-indigo text-white"
+          : "border-border-subtle bg-canvas text-transparent"
+      }`}
+    >
+      <MaterialIcon name="check" size={14} />
+    </span>
+  );
+}
+
 export function MediaGallery({
   items,
+  layout,
   busyId,
   selectedIds = new Set<string>(),
   isSelectionMode = false,
@@ -117,11 +135,13 @@ export function MediaGallery({
     () => buildJustifiedRows(items, width),
     [items, width],
   );
+  const isList = layout === "list";
 
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: isList ? items.length : rows.length,
     getScrollElement: () => parentRef.current,
-    estimateSize: (index) => (rows[index]?.height ?? 220) + 96,
+    estimateSize: (index) =>
+      isList ? 80 : (rows[index]?.height ?? 220) + 96,
     overscan: 6,
     measureElement: (element) => element.getBoundingClientRect().height,
   });
@@ -210,17 +230,127 @@ export function MediaGallery({
     onOpen(item);
   }
 
+  const interactionProps = (item: GalleryMediaItem) => ({
+    onPointerDown: (event: PointerEvent) => handlePointerDown(item, event),
+    onPointerMove: handlePointerMove,
+    onPointerUp: handlePointerUp,
+    onPointerCancel: handlePointerUp,
+    onClick: (event: MouseEvent) => handleCardClick(item, event),
+    onDoubleClick: (event: MouseEvent) => handleCardDoubleClick(item, event),
+    onContextMenu: (event: MouseEvent) => {
+      const pointerType = (
+        event.nativeEvent as MouseEvent["nativeEvent"] & {
+          pointerType?: string;
+        }
+      ).pointerType;
+      if (pointerType !== "mouse") {
+        event.preventDefault();
+      }
+    },
+  });
+
   return (
     <div
       ref={parentRef}
-      className="h-[calc(100vh-220px)] min-h-[420px] overflow-auto"
-      aria-label="Virtualized media gallery"
+      className="h-[calc(100vh-280px)] min-h-[380px] overflow-auto"
+      aria-label={isList ? "Virtualized media list" : "Virtualized media gallery"}
     >
       <div
         className="relative w-full"
         style={{ height: `${virtualizer.getTotalSize()}px` }}
       >
         {virtualizer.getVirtualItems().map((virtualRow) => {
+          if (isList) {
+            const item = items[virtualRow.index];
+            if (!item) {
+              return null;
+            }
+            const selected = selectedIds.has(item.id);
+            return (
+              <div
+                key={virtualRow.key}
+                data-index={virtualRow.index}
+                ref={virtualizer.measureElement}
+                className="absolute top-0 left-0 w-full pb-sm"
+                style={{
+                  transform: `translateY(${virtualRow.start}px)`,
+                }}
+              >
+                <article
+                  data-visibility={item.visibility}
+                  data-media-id={item.id}
+                  data-selected={selected ? "true" : "false"}
+                  className={`flex select-none items-center gap-md rounded-card border bg-surface-elevated px-md py-sm transition-colors duration-120 ease-out hover:border-electric-indigo [-webkit-touch-callout:none] ${
+                    selected
+                      ? "border-electric-indigo"
+                      : "border-border-subtle"
+                  }`}
+                  {...interactionProps(item)}
+                >
+                  <ListCheckbox selected={selected} />
+                  <div className="h-14 w-14 shrink-0 overflow-hidden rounded-md bg-surface-hover">
+                    {item.previewUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={item.previewUrl}
+                        alt={item.filename}
+                        draggable={false}
+                        className="pointer-events-none h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-text-muted">
+                        <MaterialIcon name={item.isVideo ? "movie" : "lock"} size={22} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-label text-label-md text-text-primary">
+                      {item.filename}
+                    </p>
+                    <p className="mt-0.5 font-mono text-mono-sm text-text-muted tabular-nums">
+                      {item.isVideo ? "Video" : "Photo"} · {formatBytes(item.sizeBytes)} ·{" "}
+                      {formatMediaDate(item.createdAt)}
+                    </p>
+                  </div>
+                  <div className="hidden shrink-0 md:block">
+                    <PrivacyBadge item={item} />
+                  </div>
+                  <div className="flex shrink-0 items-center gap-sm">
+                    <button
+                      type="button"
+                      disabled={busyId === item.id}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onTogglePrivacy(item);
+                      }}
+                      className="rounded-button border border-border-subtle px-sm py-xs font-label text-label-sm text-text-muted hover:border-electric-indigo hover:text-text-primary disabled:opacity-50"
+                    >
+                      {busyId === item.id
+                        ? "Working…"
+                        : item.privacyMode === "private"
+                          ? "Make public"
+                          : "Make private"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyId === item.id}
+                      aria-label={`Delete ${item.filename}`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onDelete(item);
+                      }}
+                      className="rounded-button border border-border-subtle px-sm py-xs font-label text-label-sm text-text-muted hover:border-error hover:text-error disabled:opacity-50"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </article>
+              </div>
+            );
+          }
+
           const row = rows[virtualRow.index];
           if (!row) {
             return null;
@@ -249,22 +379,7 @@ export function MediaGallery({
                         : "border-border-subtle"
                     }`}
                     style={{ width: item.width, flex: "0 0 auto" }}
-                    onPointerDown={(event) => handlePointerDown(item, event)}
-                    onPointerMove={handlePointerMove}
-                    onPointerUp={handlePointerUp}
-                    onPointerCancel={handlePointerUp}
-                    onClick={(event) => handleCardClick(item, event)}
-                    onDoubleClick={(event) => handleCardDoubleClick(item, event)}
-                    onContextMenu={(event) => {
-                      const pointerType = (
-                        event.nativeEvent as MouseEvent["nativeEvent"] & {
-                          pointerType?: string;
-                        }
-                      ).pointerType;
-                      if (pointerType !== "mouse") {
-                        event.preventDefault();
-                      }
-                    }}
+                    {...interactionProps(item)}
                   >
                     <div className="block w-full text-left">
                       {item.previewUrl ? (

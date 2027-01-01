@@ -201,12 +201,10 @@ export async function completeVaultPassphraseSetup(
   );
 }
 
-export async function unlockVaultWithPassphrase(
-  client: GramJsClient,
+export async function unlockVaultIdentityWithPassphrase(
+  telegramUserId: string,
   passphrase: string,
 ): Promise<VaultIdentityReady> {
-  const me = await client.getMe();
-  const telegramUserId = String(me.id);
   const remote = await fetchRemoteIdentity(telegramUserId);
   if (!remote || remote.keyWrapVersion !== KEY_WRAP_PASSPHRASE) {
     throw new Error("This vault is not ready for passphrase unlock yet.");
@@ -226,6 +224,14 @@ export async function unlockVaultWithPassphrase(
   } catch {
     throw new Error("That vault passphrase is incorrect.");
   }
+}
+
+export async function unlockVaultWithPassphrase(
+  client: GramJsClient,
+  passphrase: string,
+): Promise<VaultIdentityReady> {
+  const me = await client.getMe();
+  return unlockVaultIdentityWithPassphrase(String(me.id), passphrase);
 }
 
 export async function loadVaultMasterKey() {

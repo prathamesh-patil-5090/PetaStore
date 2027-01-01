@@ -116,6 +116,17 @@ export async function rebuildTelegramClient() {
     const sessionString = current.session.save() as unknown as string;
     lastHealthyAt = 0;
     const client = await createTelegramClient(credentials, sessionString);
+    const stored = await getStoredCredentials();
+    if (stored) {
+      await persistEncryptedSession(
+        {
+          apiId: credentials.apiId,
+          apiHash: credentials.apiHash,
+          phone: stored.phone,
+        },
+        client,
+      );
+    }
     lastHealthyAt = Date.now();
     return client;
   })();
@@ -133,7 +144,7 @@ export async function getReadyTelegramClient() {
     await rebuildLock;
   }
 
-  let client = activeClient;
+  const client = activeClient;
   if (!client) {
     return null;
   }
@@ -247,6 +258,9 @@ export async function persistEncryptedSession(
   client: GramJsClient,
 ) {
   const sessionString = client.session.save() as unknown as string;
+  if (!sessionString) {
+    throw new Error("Telegram session is not ready to save yet.");
+  }
   const [encryptedApiHash, encryptedSession] = await Promise.all([
     encryptSecret(credentials.apiHash),
     encryptSecret(sessionString),
@@ -265,6 +279,48 @@ export async function persistEncryptedSession(
   if (master?.email) {
     await setMasterTelegramCredentials(master.email, record);
   }
+
+  void import("@/lib/auth/telegram-session-backup")
+    .then((module) => module.syncTelegramSessionBackup())
+    .catch(() => {
+      // Local restore still works if the encrypted backup cannot be uploaded yet.
+    });
+}
+
+export async function connectAuthorizedTelegramClient(
+  credentials: TelegramCredentials,
+  sessionString: string,
+) {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const restoredClient = await createTelegramClient(
+        { apiId: credentials.apiId, apiHash: credentials.apiHash },
+        sessionString,
+      );
+
+      const authorized = await restoredClient.checkAuthorization();
+      if (!authorized) {
+        await disconnectTelegramClient();
+        return null;
+      }
+
+      await persistEncryptedSession(credentials, restoredClient);
+      return { client: restoredClient, credentials };
+    } catch (error) {
+      lastError = error;
+      await disconnectTelegramClient();
+      if (attempt < 2) {
+        await new Promise((resolve) => {
+          globalThis.setTimeout(resolve, 750 * (attempt + 1));
+        });
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Could not restore the Telegram session.");
 }
 
 export async function restoreTelegramClient() {
@@ -310,25 +366,7 @@ export async function restoreTelegramClient() {
     }
   }
 
-  const client = await createTelegramClient(
-    { apiId: stored.apiId, apiHash },
-    sessionString,
-  );
-
-  const authorized = await client.checkAuthorization();
-  if (!authorized) {
-    await disconnectTelegramClient();
-    return null;
-  }
-
-  if (master?.email) {
-    await persistEncryptedSession(
-      { apiId: stored.apiId, apiHash, phone: stored.phone },
-      client,
-    );
-  }
-
-  return { client, credentials };
+  return connectAuthorizedTelegramClient(credentials, sessionString);
 }
 
 export async function disconnectTelegramClient() {
@@ -346,6 +384,27 @@ export async function disconnectTelegramClient() {
 }
 
 export async function lockTelegramSession() {
+  try {
+    if (activeClient && activeApiId && activeApiHash) {
+      const master = await getSignedInMaster();
+      const stored = master?.email
+        ? await loadTelegramCredentialsForMaster(master.email)
+        : await getStoredCredentials();
+      if (stored) {
+        await persistEncryptedSession(
+          {
+            apiId: activeApiId,
+            apiHash: activeApiHash,
+            phone: stored.phone,
+          },
+          activeClient,
+        );
+      }
+    }
+  } catch {
+    // Keep the last saved session if the live client cannot be snapshotted.
+  }
+
   await disconnectTelegramClient();
 }
 

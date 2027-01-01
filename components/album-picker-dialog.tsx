@@ -37,7 +37,7 @@ export function AlbumPickerDialog({
 
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
-      <DialogContent className="bg-surface-elevated text-text-primary ring-border-subtle sm:max-w-md">
+      <DialogContent className="bg-surface-elevated text-text-primary ring-border-subtle sm:max-w-[28rem]">
         <DialogHeader>
           <DialogTitle>Add to album</DialogTitle>
           <DialogDescription className="text-text-muted">

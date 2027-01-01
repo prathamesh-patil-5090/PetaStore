@@ -19,12 +19,18 @@ import {
   type SecondaryAccountRecord,
 } from "@/lib/access/secondary";
 import { createAlbumShareLink, ensureShareAlbum } from "@/lib/access/share";
+import { logoutVaultSession } from "@/lib/auth/logout";
 import {
   loadTelegramFormDefaults,
   requireSignedInMaster,
 } from "@/lib/auth/master";
 import { getStoredSecondaryCredentials, getStoredShareKey } from "@/lib/db";
-import { getActiveClient, getActiveCredentials, restoreTelegramClient } from "@/lib/telegram/client";
+import { getActiveClient, getActiveCredentials } from "@/lib/telegram/client";
+import {
+  restoreMasterTelegram,
+  unlockMasterTelegramBackup,
+} from "@/lib/telegram/master-restore";
+import type { TelegramSessionBackup } from "@/lib/auth/telegram-session-backup";
 import { getTelegramErrorMessage } from "@/lib/telegram/errors";
 import { restoreSecondaryTelegramClient } from "@/lib/telegram/secondary-session";
 import { ensurePetaStoreVault } from "@/lib/telegram/vault";
@@ -69,10 +75,13 @@ export function AccessSettings() {
   const [createdUrl, setCreatedUrl] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pendingClient, setPendingClient] = useState<GramJsClient | null>(null);
+  const [pendingBackup, setPendingBackup] =
+    useState<TelegramSessionBackup | null>(null);
   const [passphraseMode, setPassphraseMode] =
     useState<VaultPassphraseMode | null>(null);
   const [passphraseBusy, setPassphraseBusy] = useState(false);
   const [passphraseError, setPassphraseError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const loadAccessState = useCallback(async (userId: string) => {
     const [accountPayload, grantPayload, albumPayload, linkPayload, mediaPayload, stored] =
@@ -120,11 +129,19 @@ export function AccessSettings() {
         setApiHash(defaults.apiHash);
         setSavedPhone(defaults.phone);
       }
-      const restored = await restoreTelegramClient();
-      if (!restored) {
+      const restored = await restoreMasterTelegram();
+      if (restored.status === "needs-telegram") {
         setConnected(false);
         setTelegramUserId(null);
         setMasterLoginOpen(true);
+        return;
+      }
+      if (restored.status === "needs-passphrase") {
+        setConnected(false);
+        setPendingBackup(restored.backup);
+        setTelegramUserId(restored.backup.telegramUserId);
+        setPassphraseMode("unlock");
+        setPassphraseError(null);
         return;
       }
       const credentials = getActiveCredentials();
@@ -291,12 +308,29 @@ export function AccessSettings() {
   }
 
   async function handlePassphraseSubmit(passphrase: string) {
-    if (!pendingClient || !passphraseMode || passphraseMode === "original-device") {
+    if (!passphraseMode || passphraseMode === "original-device") {
       return;
     }
     setPassphraseBusy(true);
     setPassphraseError(null);
     try {
+      if (pendingBackup) {
+        await unlockMasterTelegramBackup(pendingBackup, passphrase);
+        const telegramUserId = pendingBackup.telegramUserId;
+        setPendingBackup(null);
+        setPendingClient(null);
+        setPassphraseMode(null);
+        setTelegramUserId(telegramUserId);
+        setConnected(true);
+        await restoreSecondaryTelegramClient().catch(() => null);
+        await loadAccessState(telegramUserId);
+        setError(null);
+        return;
+      }
+
+      if (!pendingClient) {
+        return;
+      }
       const ready =
         passphraseMode === "setup"
           ? await completeVaultPassphraseSetup(pendingClient, passphrase)
@@ -309,11 +343,30 @@ export function AccessSettings() {
       await loadAccessState(ready.identity.telegramUserId);
       setError(null);
     } catch (err) {
-      setPassphraseError(
-        err instanceof Error ? err.message : "Could not unlock the vault.",
-      );
+      const message =
+        err instanceof Error ? err.message : "Could not unlock the vault.";
+      if (message.includes("saved Telegram session expired")) {
+        setPendingBackup(null);
+        setPassphraseMode(null);
+        setMasterLoginOpen(true);
+        setError(message);
+        return;
+      }
+      setPassphraseError(message);
     } finally {
       setPassphraseBusy(false);
+    }
+  }
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    setError(null);
+    try {
+      await logoutVaultSession();
+      router.replace("/login");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not log out.");
+      setLoggingOut(false);
     }
   }
 
@@ -334,17 +387,34 @@ export function AccessSettings() {
             <MobileNavButton onClick={() => setMobileNavOpen(true)} />
             <div className="min-w-0">
               <p className="font-mono text-mono-sm text-text-muted">PetaStore</p>
-              <h1 className="truncate font-headline text-headline-md">Access settings</h1>
+              <h1 className="truncate font-headline text-headline-md">
+                <span className="min-[480px]:hidden">Settings</span>
+                <span className="hidden min-[480px]:inline">Access settings</span>
+              </h1>
             </div>
           </div>
-          <Link
-            href="/"
-            className="inline-flex shrink-0 items-center gap-sm rounded-button border border-border-subtle px-md py-sm font-label text-label-lg text-text-primary hover:bg-surface-hover"
-          >
-            <MaterialIcon name="arrow_back" size={18} />
-            <span className="hidden sm:inline">Back to vault</span>
-            <span className="sm:hidden">Vault</span>
-          </Link>
+          <div className="flex shrink-0 items-center gap-sm">
+            <Link
+              href="/"
+              className="inline-flex shrink-0 items-center gap-sm rounded-button border border-border-subtle px-md py-sm font-label text-label-lg text-text-primary hover:bg-surface-hover"
+            >
+              <MaterialIcon name="arrow_back" size={18} />
+              <span className="hidden sm:inline">Back to vault</span>
+              <span className="sm:hidden">Vault</span>
+            </Link>
+            <button
+              type="button"
+              disabled={loggingOut}
+              aria-label={loggingOut ? "Logging out" : "Log out"}
+              onClick={() => void handleLogout()}
+              className="hidden shrink-0 items-center gap-sm rounded-button bg-error px-md py-sm font-label text-label-lg text-on-error transition-opacity duration-120 ease-out hover:opacity-90 disabled:opacity-60 min-[480px]:inline-flex"
+            >
+              <MaterialIcon name="logout" size={18} />
+              <span className="hidden md:inline">
+                {loggingOut ? "Logging out…" : "Log out"}
+              </span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -497,6 +567,24 @@ export function AccessSettings() {
             </section>
           </>
         ) : null}
+
+        <section className="rounded-card border border-border-subtle bg-surface-elevated p-xl">
+          <h2 className="font-title text-title-lg">Account</h2>
+          <p className="mt-sm text-body-md text-text-muted">
+            Log out of this browser. Google sign-in is required to open the vault
+            again. The encrypted Telegram session restores after you unlock the
+            vault passphrase.
+          </p>
+          <button
+            type="button"
+            disabled={loggingOut}
+            onClick={() => void handleLogout()}
+            className="mt-lg inline-flex items-center gap-sm rounded-button bg-error px-lg py-sm font-label text-label-lg text-on-error transition-opacity duration-120 ease-out hover:opacity-90 disabled:opacity-60"
+          >
+            <MaterialIcon name="logout" size={18} />
+            <span>{loggingOut ? "Logging out…" : "Log out"}</span>
+          </button>
+        </section>
       </main>
 
       <VaultPassphraseModal
